@@ -513,7 +513,7 @@ object IconRenderer {
                     return
                 }
 
-                val useStripped = stripLegacyBackground && !extractedSource.hasAdaptiveLayers
+                val useStripped = stripLegacyBackground
                 val baseBitmap = if (useStripped) {
                     extractedSource.strippedForegroundBitmap
                 } else {

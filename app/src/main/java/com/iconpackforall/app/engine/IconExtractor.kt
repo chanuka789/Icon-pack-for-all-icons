@@ -106,31 +106,40 @@ object IconExtractor {
     }
 
     /**
-     * Smart Legacy Background Stripping:
-     * Detects solid-colored rectangular backgrounds on legacy/game/banking icons by sampling
-     * corner pixels and flood-filling inward from border pixels within a perceptual RGB threshold.
-     * Leaves already-transparent icons untouched!
+     * Smart Background Stripping (Legacy & Adaptive Boxed Foregrounds):
+     * Detects solid-colored rectangular or rounded-square backgrounds (both edge-to-edge legacy
+     * icons AND adaptive foregrounds that pack an opaque box inside the 72dp safe zone) by
+     * sampling corners of the visible optical bounding box and flood-filling inward.
      */
-    fun stripUniformBackground(source: Bitmap, colorTolerance: Int = 34): Bitmap {
+    fun stripUniformBackground(source: Bitmap, colorTolerance: Int = 36): Bitmap {
         val w = source.width
         val h = source.height
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
 
+        val bounds = computeOpticalBounds(source)
+        val bw = bounds.width().coerceAtLeast(1)
+        val bh = bounds.height().coerceAtLeast(1)
+        val insetX = (bw * 0.08f).toInt().coerceAtLeast(1)
+        val insetY = (bh * 0.08f).toInt().coerceAtLeast(1)
+
+        val left = (bounds.left + insetX).coerceIn(0, w - 1)
+        val right = (bounds.right - 1 - insetX).coerceIn(0, w - 1)
+        val top = (bounds.top + insetY).coerceIn(0, h - 1)
+        val bottom = (bounds.bottom - 1 - insetY).coerceIn(0, h - 1)
+
         val corners = intArrayOf(
-            pixels[0],
-            pixels[w - 1],
-            pixels[(h - 1) * w],
-            pixels[(h - 1) * w + (w - 1)]
+            pixels[top * w + left],
+            pixels[top * w + right],
+            pixels[bottom * w + left],
+            pixels[bottom * w + right]
         )
 
-        // If at least 2 corners are already transparent, the icon already has clean alpha
-        val opaqueCorners = corners.filter { ColorHarmony.alpha(it) >= 220 }
+        val opaqueCorners = corners.filter { ColorHarmony.alpha(it) >= 210 }
         if (opaqueCorners.size < 3) {
             return source
         }
 
-        // Check if opaque corners share a uniform background color
         val refColor = opaqueCorners[0]
         val uniformCorners = opaqueCorners.count { colorDistance(it, refColor) <= colorTolerance }
         if (uniformCorners < 3) {
@@ -146,14 +155,14 @@ object IconExtractor {
             val idx = y * w + x
             if (!visited[idx]) {
                 val p = pixels[idx]
-                if (ColorHarmony.alpha(p) < 20 || colorDistance(p, refColor) <= colorTolerance) {
+                if (ColorHarmony.alpha(p) < 28 || colorDistance(p, refColor) <= colorTolerance) {
                     visited[idx] = true
                     queue[tail++] = idx
                 }
             }
         }
 
-        // Seed flood fill from all 4 outer edges
+        // Seed flood fill from all 4 edges of the full canvas AND the optical bounding box
         for (x in 0 until w) {
             tryEnqueue(x, 0)
             tryEnqueue(x, h - 1)
@@ -162,14 +171,32 @@ object IconExtractor {
             tryEnqueue(0, y)
             tryEnqueue(w - 1, y)
         }
+        for (x in bounds.left until bounds.right) {
+            tryEnqueue(x, top)
+            tryEnqueue(x, bottom)
+        }
+        for (y in bounds.top until bounds.bottom) {
+            tryEnqueue(left, y)
+            tryEnqueue(right, y)
+        }
 
-        var removedCount = 0
+        var removedOpaqueCount = 0
+        var totalOpaqueInBounds = 0
+        for (y in bounds.top until bounds.bottom) {
+            val row = y * w
+            for (x in bounds.left until bounds.right) {
+                if (ColorHarmony.alpha(pixels[row + x]) >= 28) totalOpaqueInBounds++
+            }
+        }
+
         while (head < tail) {
             val idx = queue[head++]
             val x = idx % w
             val y = idx / w
+            if (ColorHarmony.alpha(pixels[idx]) >= 28) {
+                removedOpaqueCount++
+            }
             pixels[idx] = 0x00000000
-            removedCount++
 
             if (x > 0) tryEnqueue(x - 1, y)
             if (x < w - 1) tryEnqueue(x + 1, y)
@@ -177,13 +204,13 @@ object IconExtractor {
             if (y < h - 1) tryEnqueue(x, y + 1)
         }
 
-        // Safety guard: if flood fill wiped > 94% of the icon (e.g. solid single-color icon), keep original
-        val removedFraction = removedCount.toFloat() / (w * h).toFloat()
-        if (removedFraction < 0.04f || removedFraction > 0.94f) {
+        // Safety guard: if flood fill wiped almost nothing or wiped > 94% (single-color silhouette), keep original
+        val denom = totalOpaqueInBounds.coerceAtLeast(1).toFloat()
+        val removedFraction = removedOpaqueCount.toFloat() / denom
+        if (removedFraction < 0.08f || removedFraction > 0.94f) {
             return source
         }
 
-        // Soft anti-aliased feather along the removed border
         val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         result.setPixels(pixels, 0, w, 0, 0, w, h)
         return result
@@ -273,7 +300,7 @@ object IconExtractor {
 
     /**
      * Converts any colored icon bitmap into a high-contrast monochrome alpha glyph mask
-     * preserving internal detail (rather than a flat solid blob when an icon has opaque background).
+     * preserving internal detail (never turning solid boxed logos into filled white squares!).
      */
     fun createSmartMonochromeMask(source: Bitmap): Bitmap {
         val w = source.width
@@ -281,15 +308,20 @@ object IconExtractor {
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        var opaqueCount = 0
-        for (p in pixels) {
-            if (ColorHarmony.alpha(p) > 200) opaqueCount++
+        val bounds = computeOpticalBounds(source)
+        val boxArea = (bounds.width() * bounds.height()).coerceAtLeast(1)
+        var opaqueInBox = 0
+        for (y in bounds.top until bounds.bottom) {
+            val row = y * w
+            for (x in bounds.left until bounds.right) {
+                if (ColorHarmony.alpha(pixels[row + x]) > 200) opaqueInBox++
+            }
         }
-        val opaqueRatio = opaqueCount.toFloat() / (w * h).toFloat()
+        val boxFillRatio = opaqueInBox.toFloat() / boxArea.toFloat()
 
-        // If the bitmap is already mostly transparent with a clean foreground shape,
-        // keep its alpha silhouette directly!
-        if (opaqueRatio < 0.72f) {
+        // If the visible shape has real transparency cutouts (e.g., < 76% of its tight bounding box),
+        // preserve its clean alpha silhouette directly.
+        if (boxFillRatio < 0.76f) {
             val out = IntArray(w * h)
             for (i in pixels.indices) {
                 val a = ColorHarmony.alpha(pixels[i])
@@ -300,21 +332,19 @@ object IconExtractor {
             }
         }
 
-        // Otherwise (dense opaque square graphic), separate foreground symbol from background by luminance delta
-        var sumLum = 0.0
-        for (p in pixels) {
-            sumLum += 0.299 * ColorHarmony.red(p) + 0.587 * ColorHarmony.green(p) + 0.114 * ColorHarmony.blue(p)
-        }
-        val avgLum = (sumLum / pixels.size).toFloat()
+        // Dense solid square/circle graphic: separate foreground symbol from border background color
+        val insetX = (bounds.width() * 0.08f).toInt().coerceAtLeast(1)
+        val insetY = (bounds.height() * 0.08f).toInt().coerceAtLeast(1)
+        val refBg = pixels[(bounds.top + insetY).coerceIn(0, h - 1) * w + (bounds.left + insetX).coerceIn(0, w - 1)]
+
         val out = IntArray(w * h)
         for (i in pixels.indices) {
             val p = pixels[i]
             val a = ColorHarmony.alpha(p)
             if (a < 20) continue
-            val lum = 0.299f * ColorHarmony.red(p) + 0.587f * ColorHarmony.green(p) + 0.114f * ColorHarmony.blue(p)
-            val diff = abs(lum - avgLum)
-            val maskAlpha = ((diff * 2.8f).toInt()).coerceIn(0, 255)
-            out[i] = if (maskAlpha > 36) ColorHarmony.argb(min(a, maskAlpha), 255, 255, 255) else 0
+            val dist = colorDistance(p, refBg)
+            val maskAlpha = ((dist - 24) * 3.2f).toInt().coerceIn(0, 255)
+            out[i] = if (maskAlpha > 32) ColorHarmony.argb(min(a, maskAlpha), 255, 255, 255) else 0
         }
         return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
             setPixels(out, 0, w, 0, 0, w, h)

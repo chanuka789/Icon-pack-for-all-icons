@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Sync
@@ -65,6 +66,7 @@ import com.iconpackforall.app.engine.AppUiThemeMode
 import com.iconpackforall.app.launcher.LauncherApplySupport
 import com.iconpackforall.app.launcher.LauncherDetector
 import com.iconpackforall.app.launcher.widget.AppIconWidgetProvider
+import com.iconpackforall.app.ui.components.BuildThemeParkPackDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,6 +92,7 @@ fun ApplyExportScreen(repository: IconPackRepository) {
     var exportStatusText by remember { mutableStateOf("") }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var showPackBuilderDialog by remember { mutableStateOf(false) }
 
     val zipExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
@@ -201,11 +204,18 @@ fun ApplyExportScreen(repository: IconPackRepository) {
                         )
                     }
                     Text(
-                        "1. Tap Open Theme Park below → Icon → Create New → Iconpack → choose \"Icon Pack For All Icons\" → Save & Apply.\n" +
-                            "2. For custom auto-colored icons per app on Samsung Default Launcher: tap any app in Studio to Pin Shortcut, place a 1×1 Badge-Free Widget, or pick exported PNGs in Theme Park's Change Icons menu.",
+                        "Because Samsung Theme Park reads icons from an installed icon pack APK, tap Step 1 below to compile ALL ${apps.size} of your custom-styled icons into an installable pack, then select your new pack inside Theme Park → Icon → Create New → Iconpack!",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Button(
+                        onClick = { showPackBuilderDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("1. Build & Install My Custom Pack APK")
+                    }
+                    FilledTonalButton(
                         onClick = {
                             val ok = LauncherDetector.openSamsungThemePark(context)
                             if (!ok) {
@@ -218,7 +228,7 @@ fun ApplyExportScreen(repository: IconPackRepository) {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(if (hasThemePark) "Open Samsung Theme Park" else "Get / Open Theme Park (Good Lock)")
+                        Text(if (hasThemePark) "2. Open Samsung Theme Park" else "2. Get / Open Theme Park (Good Lock)")
                     }
                 }
             }
@@ -588,5 +598,16 @@ fun ApplyExportScreen(repository: IconPackRepository) {
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showPackBuilderDialog) {
+        BuildThemeParkPackDialog(
+            repository = repository,
+            config = settings.activeTheme,
+            overrides = overrides,
+            isDarkPreview = repository.isDeviceDarkMode(),
+            appCount = apps.size,
+            onDismiss = { showPackBuilderDialog = false }
+        )
     }
 }

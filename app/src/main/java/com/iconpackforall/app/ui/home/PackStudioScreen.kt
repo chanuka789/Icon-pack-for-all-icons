@@ -30,10 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,6 +89,7 @@ import com.iconpackforall.app.engine.PerAppOverride
 import com.iconpackforall.app.engine.StyleVariant
 import com.iconpackforall.app.launcher.ShortcutPinner
 import com.iconpackforall.app.ui.components.AppIconQuickActionSheet
+import com.iconpackforall.app.ui.components.BuildThemeParkPackDialog
 import com.iconpackforall.app.ui.components.ColorPickerBottomSheet
 import com.iconpackforall.app.ui.components.LiveHomeScreenPreview
 import kotlinx.coroutines.launch
@@ -114,6 +117,7 @@ fun PackStudioScreen(
     var selectedAppForSheet by remember { mutableStateOf<InstalledAppInfo?>(null) }
     var activeColorPickerTarget by remember { mutableStateOf<String?>(null) } // "bg", "bgEnd", "fg"
     var showSavePresetDialog by remember { mutableStateOf(false) }
+    var showBuildPackDialog by remember { mutableStateOf(false) }
     var presetNameInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
@@ -183,6 +187,19 @@ fun PackStudioScreen(
                     onTogglePreviewDark = { previewDarkIcons = !previewDarkIcons },
                     onSelectWallpaper = { wp -> scope.launch { repository.setPreviewWallpaper(wp) } }
                 )
+            }
+
+            // 1b. Primary One-Tap CTA to compile & install this custom icon pack for Samsung Theme Park & Launchers
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Button(
+                    onClick = { showBuildPackDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Save & Build Pack for Theme Park (${apps.size} icons)")
+                }
             }
 
             // 2. Curated Palettes Carousel
@@ -769,6 +786,17 @@ fun PackStudioScreen(
             dismissButton = {
                 TextButton(onClick = { showSavePresetDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showBuildPackDialog) {
+        BuildThemeParkPackDialog(
+            repository = repository,
+            config = config,
+            overrides = overrides,
+            isDarkPreview = previewDarkIcons,
+            appCount = apps.size,
+            onDismiss = { showBuildPackDialog = false }
         )
     }
 }

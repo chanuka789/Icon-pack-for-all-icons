@@ -10,6 +10,9 @@
     <!-- Used strictly on-demand when the user taps "Check for Updates" -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Allows installing/updating the user's on-device compiled Custom Icon Pack APK for Samsung Theme Park & launchers -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Legacy shortcut compatibility -->
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
 
