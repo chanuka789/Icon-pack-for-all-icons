@@ -1,0 +1,17 @@
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+
+# Never commit private release signing keys, passwords, or built APKs!
+/keystore/
+/keystore.properties
+*.jks
+*.keystore
+*.apk

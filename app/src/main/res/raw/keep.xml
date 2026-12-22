@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/iconback,@drawable/iconmask,@drawable/iconupon,@drawable/ic_pack_*,@drawable/ic_calendar_*,@drawable/ic_folder_base,@xml/appfilter,@xml/drawable"
+    tools:shrinkMode="safe" />

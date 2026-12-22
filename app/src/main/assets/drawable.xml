@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <version>1</version>
+    <category title="Samsung &amp; Core System" />
+    <item drawable="ic_pack_phone" />
+    <item drawable="ic_pack_messages" />
+    <item drawable="ic_pack_browser" />
+    <item drawable="ic_pack_camera" />
+    <item drawable="ic_pack_gallery" />
+    <item drawable="ic_pack_settings" />
+    <item drawable="ic_pack_clock" />
+    <item drawable="ic_pack_calculator" />
+    <item drawable="ic_pack_contacts" />
+    <item drawable="ic_pack_files" />
+    <item drawable="ic_pack_notes" />
+    <item drawable="ic_pack_weather" />
+    <item drawable="ic_pack_wallet" />
+    <item drawable="ic_pack_store" />
+    <category title="Google &amp; Media" />
+    <item drawable="ic_pack_mail" />
+    <item drawable="ic_pack_maps" />
+    <item drawable="ic_pack_music" />
+    <item drawable="ic_pack_video" />
+    <category title="Dynamic &amp; Folders" />
+    <item drawable="ic_calendar_base" />
+    <item drawable="ic_folder_base" />
+</resources>
