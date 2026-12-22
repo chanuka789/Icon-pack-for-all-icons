@@ -99,6 +99,8 @@ class DynamicApkBuilderTest {
             assertTrue("Must contain app_1 drawable:\n$resOut", resOut.contains("drawable/app_1"))
             assertTrue("Must contain iconmask drawable:\n$resOut", resOut.contains("drawable/iconmask"))
             assertTrue("Must contain xml/appfilter:\n$resOut", resOut.contains("xml/appfilter"))
+            assertTrue("Drawables MUST use (nodpi) config (0xFFFF) so Android does not shrink PNGs:\n$resOut", resOut.contains("(nodpi)"))
+            assertTrue("Drawables must NEVER use (anydpi) config (0xFFFE):\n$resOut", !resOut.contains("(anydpi)"))
         }
 
         tempDir.deleteRecursively()

@@ -64,10 +64,10 @@ object ArscWriter {
         strings.forEach { keyIdx(it.keyName) }
         val keyStringsPool = BinaryXmlWriter.encodeUtf16StringPool(keyStrings)
 
-        // 4. Encode TypeSpec + Type chunks for drawable (NODPI=0xFFFE), xml (default), string (default)
+        // 4. Encode TypeSpec + Type chunks for drawable (NODPI=0xFFFF, NOT 0xFFFE anydpi!), xml (default), string (default)
         val typeChunks = ByteArrayOutputStream()
         typeChunks.write(encodeTypeSpec(DRAWABLE_TYPE_ID, drawables.size))
-        typeChunks.write(encodeTypeChunk(DRAWABLE_TYPE_ID, drawables, density = 0xFFFE, ::keyIdx, ::valueIdx))
+        typeChunks.write(encodeTypeChunk(DRAWABLE_TYPE_ID, drawables, density = 0xFFFF, ::keyIdx, ::valueIdx))
 
         typeChunks.write(encodeTypeSpec(XML_TYPE_ID, xmls.size))
         typeChunks.write(encodeTypeChunk(XML_TYPE_ID, xmls, density = 0, ::keyIdx, ::valueIdx))

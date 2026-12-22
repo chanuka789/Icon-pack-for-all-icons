@@ -49,7 +49,7 @@ data class ExportedPackResult(
 object DynamicIconPackApkBuilder {
 
     const val EXPORTED_PACKAGE_NAME = ExportedPackResult.EXPORTED_PACKAGE_NAME
-    private const val ICON_SIZE_PX = 192
+    private const val ICON_SIZE_PX = 256
 
     /**
      * Renders all installed apps + 31 dynamic calendar icons + shape-matched masking plates
