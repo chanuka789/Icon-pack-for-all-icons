@@ -9,9 +9,10 @@
 .externalNativeBuild
 .cxx
 
-# Never commit private release signing keys, passwords, or built APKs!
+# Never commit private release signing keys, passwords, or build APKs!
 /keystore/
 /keystore.properties
 *.jks
 *.keystore
 *.apk
+!releases/*.apk
