@@ -3,6 +3,7 @@
     <style name="Theme.IconPackForAllIcons" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/ground</item>
     </style>
 
     <style name="Theme.IconPackForAllIcons.Transparent" parent="android:Theme.Translucent.NoTitleBar">

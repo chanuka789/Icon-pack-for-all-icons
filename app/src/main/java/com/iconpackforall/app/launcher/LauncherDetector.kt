@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import com.iconpackforall.app.engine.apkbuilder.DynamicIconPackApkBuilder
 
 enum class LauncherApplySupport {
     DIRECT_ICON_PACK_INTENT,
@@ -39,61 +40,67 @@ object LauncherDetector {
             name = "Samsung One UI Home",
             packageName = "com.sec.android.app.launcher",
             supportType = LauncherApplySupport.THEME_PARK_OR_SHORTCUT,
-            instructions = "Use 1×1 Badge-Free Widgets, Pinned Shortcuts, or Good Lock → Theme Park → Icon → Create New → Icon Pack."
+            instructions = "In Theme Park: Icon, Create new, Iconpack, choose your pack, then save and apply."
         ),
         KnownLauncherSpec(
             name = "Pixel Launcher",
             packageName = "com.google.android.apps.nexuslauncher",
             supportType = LauncherApplySupport.SHORTCUT_AND_WIDGET,
-            instructions = "Pixel Launcher doesn't load 3rd-party icon packs natively. Use 1×1 Badge-Free Widgets or Pinned Shortcuts for instant dynamic icons!"
+            instructions = "Pixel Launcher can't load icon packs. Use icon widgets or pinned icons instead."
         ),
         KnownLauncherSpec(
             name = "Nova Launcher",
             packageName = "com.teslacoilsw.launcher",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Tap Apply Directly, or go to Nova Settings → Look & Feel → Icon Style → Icon Theme → Icon Pack For All Icons."
+            instructions = "Or in Nova Settings: Look & feel, Icon style, Icon theme."
         ),
         KnownLauncherSpec(
             name = "Lawnchair",
             packageName = "app.lawnchair",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Lawnchair Settings → General → Icon Pack → Icon Pack For All Icons (or long-press any icon to pick a live auto-themed icon)."
+            instructions = "In Lawnchair settings: General, Icon pack. Long-press any icon to change just that one."
+        ),
+        KnownLauncherSpec(
+            name = "Lawnchair",
+            packageName = "app.lawnchair.play",
+            supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
+            instructions = "In Lawnchair settings: General, Icon pack. Long-press any icon to change just that one."
         ),
         KnownLauncherSpec(
             name = "Niagara Launcher",
             packageName = "bitpit.launcher",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Niagara Settings → Look → Icon Pack → Icon Pack For All Icons."
+            instructions = "In Niagara settings: Look, Icon pack."
         ),
         KnownLauncherSpec(
             name = "Smart Launcher",
             packageName = "ginlemon.flowerfree",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Smart Launcher → Global Appearance → Icon Appearance → Icon Pack → Icon Pack For All Icons."
+            instructions = "In Smart Launcher: Global appearance, Icon appearance, Icon pack."
         ),
         KnownLauncherSpec(
             name = "Hyperion Launcher",
             packageName = "projekt.launcher",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Hyperion Settings → Iconography → Icon Pack → Icon Pack For All Icons."
+            instructions = "In Hyperion settings: Iconography, Icon pack."
         ),
         KnownLauncherSpec(
             name = "Action Launcher",
             packageName = "com.actionlauncher.playstore",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Action Settings → Appearance → Icon Pack → Icon Pack For All Icons."
+            instructions = "In Action settings: Appearance, Icon pack."
         ),
         KnownLauncherSpec(
             name = "Apex Launcher",
             packageName = "com.anddoes.launcher",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "Apex Settings → Themes → Icon Pack For All Icons."
+            instructions = "In Apex settings: Themes."
         ),
         KnownLauncherSpec(
             name = "ADW Launcher",
             packageName = "org.adw.launcher",
             supportType = LauncherApplySupport.DIRECT_ICON_PACK_INTENT,
-            instructions = "ADW Settings → Appearance → Icon Packs → Icon Pack For All Icons."
+            instructions = "In ADW settings: Appearance, Icon packs."
         )
     )
 
@@ -139,7 +146,7 @@ object LauncherDetector {
                     isDefaultHome = pkg == defaultHomePkg,
                     isInstalled = true,
                     supportType = LauncherApplySupport.SHORTCUT_AND_WIDGET,
-                    instructions = "Works universally via 1×1 Badge-Free Widgets, Pinned Shortcuts, or your launcher's built-in Icon Pack setting if supported."
+                    instructions = "Look for an icon pack option in its settings. Icon widgets and pinned icons work on every launcher."
                 )
             )
         }
@@ -152,7 +159,7 @@ object LauncherDetector {
     }
 
     /**
-     * Opens Samsung Good Lock Theme Park directly on Galaxy S25 Ultra / One UI devices,
+     * Opens Samsung Good Lock Theme Park directly on One UI devices,
      * falling back to Good Lock or the Galaxy Store listing for Theme Park.
      */
     fun openSamsungThemePark(context: Context): Boolean {
@@ -176,7 +183,8 @@ object LauncherDetector {
      * Attempts to launch the direct icon-pack apply intent for supported launchers or Samsung Theme Park.
      */
     fun tryApplyToLauncher(context: Context, launcherPackage: String): Boolean {
-        val myPkg = context.packageName
+        // The pack built from the person's own style, never the small sample pack bundled in this app
+        val myPkg = DynamicIconPackApkBuilder.EXPORTED_PACKAGE_NAME
         val candidateIntents: List<Intent> = when (launcherPackage) {
             "com.teslacoilsw.launcher" -> listOf(
                 Intent("com.teslacoilsw.launcher.APPLY_ICON_THEME").apply {
@@ -204,10 +212,10 @@ object LauncherDetector {
                 }
             )
 
-            "com.actionlauncher.playstore" -> listOf(
+            "com.actionlauncher.playstore" -> listOfNotNull(
                 context.packageManager.getLaunchIntentForPackage("com.actionlauncher.playstore")?.apply {
                     putExtra("apply_icon_pack", myPkg)
-                } ?: Intent()
+                }
             )
 
             "com.sec.android.app.launcher" -> listOfNotNull(

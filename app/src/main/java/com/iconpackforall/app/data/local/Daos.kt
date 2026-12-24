@@ -38,6 +38,12 @@ interface ThemePresetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: ThemePresetEntity): Long
 
+    @Query("SELECT * FROM theme_presets ORDER BY createdAt DESC")
+    suspend fun getAllSync(): List<ThemePresetEntity>
+
+    @Query("SELECT * FROM theme_presets WHERE name = :name LIMIT 1")
+    suspend fun findByName(name: String): ThemePresetEntity?
+
     @Query("DELETE FROM theme_presets WHERE id = :id")
     suspend fun deleteById(id: Long)
 }

@@ -67,9 +67,14 @@ object IconExporter {
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: error("Unable to create MediaStore entry for $safeName")
 
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            } ?: error("Unable to open output stream for $uri")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Unable to encode $safeName" }
+                } ?: error("Unable to open output stream for $uri")
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) } // no empty leftovers in the gallery
+                throw e
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
@@ -104,11 +109,21 @@ object IconExporter {
         outputStream: OutputStream,
         entries: List<ZipIconEntry>,
         includeAdaptiveLayers: Boolean
+    ): Int = streamZipArchive(outputStream, includeAdaptiveLayers) { emit -> entries.forEach { emit(it) } }
+
+    /**
+     * Same archive, but icons are produced one at a time so a phone with hundreds of apps never has to
+     * hold every full-size bitmap in memory at once.
+     */
+    suspend fun streamZipArchive(
+        outputStream: OutputStream,
+        includeAdaptiveLayers: Boolean,
+        produce: suspend (emit: suspend (ZipIconEntry) -> Unit) -> Unit
     ): Int = withContext(Dispatchers.IO) {
         var writtenFiles = 0
         ZipOutputStream(outputStream).use { zip ->
             val usedNames = HashSet<String>()
-            for (item in entries) {
+            produce { item ->
                 var cleanBase = sanitizeFileName(item.fileNameBase)
                 var suffix = 1
                 while (!usedNames.add(cleanBase)) {
@@ -168,8 +183,9 @@ object IconExporter {
 
     fun sanitizeFileName(raw: String): String {
         val cleaned = raw.lowercase()
-            .replace(Regex("[^a-z0-9._-]+"), "_")
-            .trim('_')
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}._-]+"), "_")
+            .trim('_', '.')
+            .take(80)
         return cleaned.ifBlank { "icon" }
     }
 

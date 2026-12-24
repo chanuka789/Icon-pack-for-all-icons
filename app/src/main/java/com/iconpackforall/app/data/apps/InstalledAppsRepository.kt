@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.LruCache
 import com.iconpackforall.app.engine.BuiltinSymbols
 import com.iconpackforall.app.engine.ExtractedIconSource
 import com.iconpackforall.app.engine.IconExtractor
@@ -12,13 +13,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 data class InstalledAppInfo(
     val packageName: String,
     val activityName: String,
     val label: String,
-    val isSystemApp: Boolean
+    val isSystemApp: Boolean,
+    /** Further launcher entries of the same app (e.g. Phone + Contacts), themed with the same icon in packs. */
+    val otherActivities: List<String> = emptyList()
 )
 
 data class UtilityIconItem(
@@ -41,7 +43,10 @@ class InstalledAppsRepository(private val context: Context) {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    private val sourceCache = ConcurrentHashMap<String, ExtractedIconSource>()
+    // Bounded: a phone with 300 apps would otherwise pin hundreds of MB of bitmaps
+    private val sourceCache = object : LruCache<String, ExtractedIconSource>(64 * 1024) {
+        override fun sizeOf(key: String, value: ExtractedIconSource): Int = value.approxSizeKb
+    }
 
     val utilityIcons: List<UtilityIconItem> = buildList {
         add(
@@ -70,7 +75,7 @@ class InstalledAppsRepository(private val context: Context) {
         _isLoading.value = true
         try {
             if (forceReloadIcons) {
-                sourceCache.clear()
+                sourceCache.evictAll()
             }
             val pm = context.packageManager
             val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
@@ -86,11 +91,12 @@ class InstalledAppsRepository(private val context: Context) {
                 pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
             }
 
-            val seen = HashSet<String>()
-            val list = resolved.mapNotNull { info ->
-                val act = info.activityInfo ?: return@mapNotNull null
-                val pkg = act.packageName ?: return@mapNotNull null
-                if (!seen.add(pkg)) return@mapNotNull null
+            val byPackage = resolved
+                .filter { it.activityInfo?.packageName != null }
+                .groupBy { it.activityInfo.packageName }
+            val list = byPackage.map { (pkg, entries) ->
+                val info = entries.first()
+                val act = info.activityInfo
                 val label = runCatching { info.loadLabel(pm).toString() }
                     .getOrDefault(pkg.substringAfterLast('.'))
                 val isSystem = (act.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
@@ -98,9 +104,10 @@ class InstalledAppsRepository(private val context: Context) {
                     packageName = pkg,
                     activityName = act.name,
                     label = label,
-                    isSystemApp = isSystem
+                    isSystemApp = isSystem,
+                    otherActivities = entries.drop(1).map { it.activityInfo.name }.distinct()
                 )
-            }.sortedBy { it.label.lowercase() }
+            }.sortedWith(compareBy(java.text.Collator.getInstance()) { it.label })
 
             _apps.value = list
         } finally {
@@ -112,21 +119,29 @@ class InstalledAppsRepository(private val context: Context) {
         getExtractedSource(app.packageName, app.label)
 
     suspend fun getExtractedSource(packageName: String, fallbackLabel: String = packageName): ExtractedIconSource? {
-        sourceCache[packageName]?.let { return it }
+        sourceCache.get(packageName)?.let { return it }
         return withContext(Dispatchers.Default) {
-            sourceCache[packageName]?.let { return@withContext it }
-            val pm = context.packageManager
-            val drawable = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
-                ?: return@withContext null
-            val resolvedLabel = runCatching {
-                val appInfo = pm.getApplicationInfo(packageName, 0)
-                pm.getApplicationLabel(appInfo).toString()
-            }.getOrDefault(fallbackLabel)
-
-            IconExtractor.extract(packageName, resolvedLabel, drawable).also {
-                sourceCache[packageName] = it
-            }
+            sourceCache.get(packageName) ?: extract(packageName, fallbackLabel, IconExtractor.PREVIEW_SIZE)
+                ?.also { sourceCache.put(packageName, it) }
         }
+    }
+
+    /** Full-detail source for exports. Not cached: each one is used once and is several times larger. */
+    suspend fun getExportSource(packageName: String, fallbackLabel: String): ExtractedIconSource? =
+        withContext(Dispatchers.Default) { extract(packageName, fallbackLabel, IconExtractor.EXPORT_SIZE) }
+
+    private fun extract(packageName: String, fallbackLabel: String, sizePx: Int): ExtractedIconSource? {
+        val pm = context.packageManager
+        val drawable = runCatching { pm.getApplicationIcon(packageName) }.getOrNull()
+            // Damaged or half-installed apps: show Android's generic icon rather than an empty slot
+            ?: runCatching { pm.getApplicationInfo(packageName, 0); pm.defaultActivityIcon }.getOrNull()
+            ?: return null
+        val resolvedLabel = runCatching {
+            val appInfo = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(appInfo).toString()
+        }.getOrDefault(fallbackLabel)
+
+        return IconExtractor.extract(packageName, resolvedLabel, drawable, sizePx)
     }
 
     fun invalidatePackage(packageName: String) {

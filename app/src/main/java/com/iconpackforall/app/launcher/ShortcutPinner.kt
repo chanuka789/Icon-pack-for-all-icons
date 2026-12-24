@@ -42,6 +42,6 @@ object ShortcutPinner {
             .setIntent(trampolineIntent)
             .build()
 
-        return ShortcutManagerCompat.requestPinShortcut(context, shortcutInfo, null)
+        return runCatching { ShortcutManagerCompat.requestPinShortcut(context, shortcutInfo, null) }.getOrDefault(false)
     }
 }

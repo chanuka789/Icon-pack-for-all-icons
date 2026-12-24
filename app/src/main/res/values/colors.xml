@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_bg">#1D4ED8</color>
-    <color name="google_blue">#4285F4</color>
-    <color name="google_red">#EA4335</color>
-    <color name="google_yellow">#FBBC05</color>
-    <color name="google_green">#34A853</color>
+    <color name="ic_launcher_bg">#0A5C42</color>
+    <color name="ground">#E6EBE7</color>
 </resources>

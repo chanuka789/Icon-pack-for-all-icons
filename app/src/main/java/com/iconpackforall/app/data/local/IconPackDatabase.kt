@@ -31,7 +31,9 @@ abstract class IconPackDatabase : RoomDatabase() {
                     context.applicationContext,
                     IconPackDatabase::class.java,
                     "icon_pack_for_all.db"
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                )
+                    // Never silently wipe a person's library: a future schema change must ship a migration
+                    .fallbackToDestructiveMigrationOnDowngrade().build().also { instance = it }
             }
         }
     }

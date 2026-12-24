@@ -41,6 +41,10 @@ object MiniX509Generator {
         return generated
     }
 
+    /** The certificate packs are signed with on this phone, or null if no pack was ever built here. */
+    fun existingCertificate(storageDir: File): ByteArray? =
+        File(storageDir, "exported_pack.der").takeIf { it.exists() }?.readBytes()
+
     fun generateSelfSignedRsa2048(): SigningCredentials {
         val kpg = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
         val keyPair = kpg.generateKeyPair()

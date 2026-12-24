@@ -4,30 +4,20 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.iconpackforall.app.IconPackApplication
-import com.iconpackforall.app.launcher.widget.AppIconWidgetProvider
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * Automatically refreshes cached icon sources and widgets whenever a new app is installed,
- * updated, or uninstalled — zero manual pack updates required!
+ * Refreshes the app list, cached icons and widgets when an app is installed, updated or removed while
+ * this app is running. Registered at runtime by [IconPackApplication]; on a cold start the list is
+ * reloaded anyway.
  */
 class PackageChangeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val pkg = intent.data?.schemeSpecificPart
+        val pkg = intent.data?.schemeSpecificPart ?: return
+        // An update sends REMOVED + ADDED + REPLACED: act once, on the last one
+        val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+        if (replacing && intent.action != Intent.ACTION_PACKAGE_REPLACED) return
         val app = context.applicationContext as? IconPackApplication ?: return
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                if (!pkg.isNullOrBlank()) {
-                    app.repository.appsRepository.invalidatePackage(pkg)
-                }
-                app.repository.refreshInstalledApps(forceReloadIcons = false)
-                AppIconWidgetProvider.requestSyncAllWidgets(context)
-            } finally {
-                pendingResult.finish()
-            }
-        }
+        app.appScope.launch { app.repository.onPackageChanged(pkg) }
     }
 }
