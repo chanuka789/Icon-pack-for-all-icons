@@ -2,12 +2,15 @@ package com.iconpackforall.app.engine.apkbuilder
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.net.Uri
+import android.os.Build
 import androidx.core.content.FileProvider
 import com.iconpackforall.app.data.IconPackRepository
 import com.iconpackforall.app.engine.ColorHarmony
@@ -17,16 +20,34 @@ import com.iconpackforall.app.engine.IconShape
 import com.iconpackforall.app.engine.IconThemeConfig
 import com.iconpackforall.app.engine.PerAppOverride
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
 
-data class ExportedAppIconInput(
+/** One app in the pack. Holds the encoded PNG rather than the bitmap, which is about 20x smaller. */
+class ExportedAppIconInput(
     val packageName: String,
-    val activityName: String,
+    val activityNames: List<String>,
     val label: String,
-    val bitmap: Bitmap
+    val pngBytes: ByteArray,
+    val isCalendar: Boolean = false
+) {
+    constructor(packageName: String, activityName: String, label: String, bitmap: Bitmap) :
+        this(packageName, listOf(activityName), label, bitmap.toPngBytes())
+}
+
+private fun Bitmap.toPngBytes(): ByteArray = ByteArrayOutputStream().use { out ->
+    compress(Bitmap.CompressFormat.PNG, 100, out)
+    out.toByteArray()
+}
+
+/** What Android currently has installed for the exported pack. */
+data class InstalledPack(
+    val label: String,
+    /** False when it was signed by another copy of this app: Android will refuse to update it in place. */
+    val canUpdate: Boolean
 )
 
 data class ExportedPackResult(
@@ -51,6 +72,11 @@ object DynamicIconPackApkBuilder {
     const val EXPORTED_PACKAGE_NAME = ExportedPackResult.EXPORTED_PACKAGE_NAME
     private const val ICON_SIZE_PX = 256
 
+    private val KNOWN_CALENDARS = listOf(
+        "ComponentInfo{com.samsung.android.calendar/com.samsung.android.app.calendar.activity.MainActivity}",
+        "ComponentInfo{com.google.android.calendar/com.android.calendar.AllInOneActivity}"
+    )
+
     /**
      * Renders all installed apps + 31 dynamic calendar icons + shape-matched masking plates
      * in the active [config] and compiles a signed installable `.apk` for Theme Park & launchers.
@@ -73,12 +99,16 @@ object DynamicIconPackApkBuilder {
         var step = 0
         val appInputs = ArrayList<ExportedAppIconInput>(apps.size)
 
-        onProgress(0.02f, "Rendering ${apps.size} installed app icons…")
+        onProgress(0.02f, "Drawing ${apps.size} icons")
         for (app in apps) {
+            ensureActive()
+            val override = overrides[app.packageName]
+            val isCalendar = override?.customSymbolId == null &&
+                (override?.useDynamicCalendar == true || IconRenderer.isLikelyCalendarPackage(app.packageName))
             val bmp = repository.renderInstalledAppIcon(
                 app = app,
                 config = config,
-                override = overrides[app.packageName],
+                override = override,
                 isSystemDark = isSystemDark,
                 sizePx = ICON_SIZE_PX
             )
@@ -86,25 +116,25 @@ object DynamicIconPackApkBuilder {
                 appInputs.add(
                     ExportedAppIconInput(
                         packageName = app.packageName,
-                        activityName = app.activityName,
+                        activityNames = listOf(app.activityName) + app.otherActivities,
                         label = app.label,
-                        bitmap = bmp
+                        pngBytes = bmp.toPngBytes(),
+                        isCalendar = isCalendar
                     )
                 )
             }
             step++
             if (step % 4 == 0 || step == apps.size) {
-                onProgress((step.toFloat() / totalSteps).coerceAtMost(0.75f), "Rendered $step / ${apps.size} icons…")
+                onProgress((step.toFloat() / totalSteps).coerceAtMost(0.75f), "Drew $step of ${apps.size} icons")
             }
         }
 
         val dynamicTokens = repository.resolveDynamicPaletteTokens(isSystemDark)
-        onProgress(0.80f, "Rendering dynamic calendar & Theme Park masks…")
+        onProgress(0.80f, "Drawing calendar days and the mask")
 
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val outApk = File(outDir, "CustomIconPack_ThemePark.apk")
-        val signerDir = File(context.filesDir, "exported_pack_signer")
-        val credentials = MiniX509Generator.getOrCreateCredentials(signerDir)
+        val credentials = MiniX509Generator.getOrCreateCredentials(signerDir(context))
 
         buildApkFromRenderedIcons(
             packName = packName.ifBlank { "My Custom Icon Pack" },
@@ -136,11 +166,13 @@ object DynamicIconPackApkBuilder {
         val apkEntries = ArrayList<ApkV2Signer.ApkEntry>()
         val drawableResEntries = ArrayList<ArscWriter.ResourceEntry>()
 
-        fun addDrawablePng(resName: String, bitmap: Bitmap) {
+        fun addDrawableBytes(resName: String, png: ByteArray) {
             val zipPath = "res/drawable-nodpi/$resName.png"
             drawableResEntries.add(ArscWriter.ResourceEntry(resName, zipPath))
-            apkEntries.add(ApkV2Signer.ApkEntry(zipPath, bitmapToPngBytes(bitmap), storeUncompressed = true))
+            apkEntries.add(ApkV2Signer.ApkEntry(zipPath, png, storeUncompressed = true))
         }
+
+        fun addDrawablePng(resName: String, bitmap: Bitmap) = addDrawableBytes(resName, bitmap.toPngBytes())
 
         // 1. Core Theme Park / Launcher assets (Entry 0 = ic_pack_launcher -> 0x7f010000)
         val launcherIcon = IconRenderer.renderBuiltinUtilityIcon(
@@ -171,29 +203,37 @@ object DynamicIconPackApkBuilder {
                 isSystemDark = isSystemDark,
                 sizePx = ICON_SIZE_PX,
                 isDynamicCalendar = true,
-                calendarDate = LocalDate.of(2026, 12, day)
+                calendarDate = LocalDate.of(2024, 1, day),
+                showWeekday = false
             )
             addDrawablePng("ic_calendar_$day", calBmp)
         }
 
         // 3. Every single installed app's freshly rendered custom icon!
         val appMappings = ArrayList<Pair<String, String>>(renderedApps.size)
+        val calendarComponents = LinkedHashSet(KNOWN_CALENDARS)
         renderedApps.forEachIndexed { idx, item ->
-            val resName = "app_$idx"
-            addDrawablePng(resName, item.bitmap)
-            val componentStr = "ComponentInfo{${item.packageName}/${item.activityName}}"
-            appMappings.add(componentStr to resName)
+            // A calendar drawn with today's date would be wrong tomorrow: launchers that support it switch
+            // the picture daily, all others get the conventional "31"
+            val resName = if (item.isCalendar) "ic_calendar_31" else "app_$idx"
+            if (!item.isCalendar) addDrawableBytes(resName, item.pngBytes)
+            for (activity in item.activityNames) {
+                val component = "ComponentInfo{${item.packageName}/$activity}"
+                appMappings.add(component to resName)
+                if (item.isCalendar) calendarComponents.add(component)
+            }
         }
+        val catalogue = appMappings.map { it.second }.distinct()
 
-        onProgress(0.88f, "Compiling Theme Park appfilter.xml & resources.arsc…")
+        onProgress(0.88f, "Putting the pack together")
 
         // 4. Generate plain-text assets/appfilter.xml & assets/drawable.xml (Samsung Theme Park)
-        val appFilterText = buildAppFilterXmlText(appMappings)
-        val drawableCatalogText = buildDrawableCatalogXmlText(appMappings.map { it.second })
+        val appFilterText = buildAppFilterXmlText(appMappings, calendarComponents)
+        val drawableCatalogText = buildDrawableCatalogXmlText(catalogue, cleanPackName)
 
         // 5. Generate binary res/xml/appfilter.xml & res/xml/drawable.xml (Nova / Lawnchair / Niagara / Smart)
-        val appFilterBinary = buildAppFilterBinaryXml(appMappings)
-        val drawableCatalogBinary = buildDrawableCatalogBinaryXml(appMappings.map { it.second })
+        val appFilterBinary = buildAppFilterBinaryXml(appMappings, calendarComponents)
+        val drawableCatalogBinary = buildDrawableCatalogBinaryXml(catalogue, cleanPackName)
 
         val xmlResEntries = listOf(
             ArscWriter.ResourceEntry("appfilter", "res/xml/appfilter.xml"),
@@ -229,9 +269,9 @@ object DynamicIconPackApkBuilder {
             addAll(apkEntries)
         }
 
-        onProgress(0.95f, "Signing APK (Scheme v2) for Android 15…")
+        onProgress(0.95f, "Signing the pack")
         ApkV2Signer.buildAndSignApk(finalEntries, credentials, outputApk)
-        onProgress(1.0f, "Pack APK ready to install!")
+        onProgress(1.0f, "Ready to install")
 
         return ExportedPackResult(
             apkFile = outputApk,
@@ -254,6 +294,40 @@ object DynamicIconPackApkBuilder {
             true
         }.getOrDefault(false)
     }
+
+    /** Looks up the pack Android has installed, and whether a new build can update it. */
+    fun findInstalledPack(context: Context): InstalledPack? {
+        val pm = context.packageManager
+        val signatures: List<ByteArray>
+        val label: String
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(EXPORTED_PACKAGE_NAME, PackageManager.GET_SIGNING_CERTIFICATES)
+                signatures = info.signingInfo?.apkContentsSigners.orEmpty().map { it.toByteArray() }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageInfo(EXPORTED_PACKAGE_NAME, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                signatures = info.signatures.orEmpty().map { it.toByteArray() }
+            }
+            label = pm.getApplicationLabel(pm.getApplicationInfo(EXPORTED_PACKAGE_NAME, 0)).toString()
+        } catch (e: PackageManager.NameNotFoundException) {
+            return null
+        }
+        val mine = MiniX509Generator.existingCertificate(signerDir(context))
+        return InstalledPack(label, canUpdate = mine != null && signatures.any { it.contentEquals(mine) })
+    }
+
+    private fun signerDir(context: Context) = File(context.filesDir, "exported_pack_signer")
+
+    /** Asks Android to uninstall the pack. The person confirms in the system dialog. */
+    fun requestUninstallPack(context: Context): Boolean = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_DELETE, Uri.parse("package:$EXPORTED_PACKAGE_NAME"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    }.getOrDefault(false)
 
     private fun buildExportedManifestBinaryXml(versionCode: Int, versionName: String): ByteArray {
         val launcherDrawableId = ArscWriter.resId(ArscWriter.DRAWABLE_TYPE_ID, 0) // @drawable/ic_pack_launcher
@@ -398,15 +472,16 @@ object DynamicIconPackApkBuilder {
         return BinaryXmlWriter.encode(manifestNode, includeAndroidNamespace = true)
     }
 
-    private fun buildAppFilterXmlText(mappings: List<Pair<String, String>>): String {
+    private fun buildAppFilterXmlText(mappings: List<Pair<String, String>>, calendars: Set<String>): String {
         val sb = StringBuilder(mappings.size * 90 + 512)
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n")
         sb.append("    <iconback img1=\"iconback\" />\n")
         sb.append("    <iconmask img1=\"iconmask\" />\n")
         sb.append("    <iconupon img1=\"iconupon\" />\n")
         sb.append("    <scale factor=\"0.76\" />\n")
-        sb.append("    <calendar component=\"ComponentInfo{com.samsung.android.calendar/com.samsung.android.app.calendar.activity.MainActivity}\" prefix=\"ic_calendar_\" />\n")
-        sb.append("    <calendar component=\"ComponentInfo{com.google.android.calendar/com.android.calendar.AllInOneActivity}\" prefix=\"ic_calendar_\" />\n")
+        for (calendar in calendars) {
+            sb.append("    <calendar component=\"").append(escapeXmlAttr(calendar)).append("\" prefix=\"ic_calendar_\" />\n")
+        }
         for ((comp, resName) in mappings) {
             val safeComp = escapeXmlAttr(comp)
             sb.append("    <item component=\"").append(safeComp).append("\" drawable=\"").append(resName).append("\" />\n")
@@ -415,30 +490,23 @@ object DynamicIconPackApkBuilder {
         return sb.toString()
     }
 
-    private fun buildAppFilterBinaryXml(mappings: List<Pair<String, String>>): ByteArray {
+    private fun buildAppFilterBinaryXml(mappings: List<Pair<String, String>>, calendars: Set<String>): ByteArray {
         val children = ArrayList<BinaryXmlWriter.XmlNode>(mappings.size + 6).apply {
             add(BinaryXmlWriter.XmlNode("iconback", listOf(BinaryXmlWriter.XmlAttr(name = "img1", stringValue = "iconback"))))
             add(BinaryXmlWriter.XmlNode("iconmask", listOf(BinaryXmlWriter.XmlAttr(name = "img1", stringValue = "iconmask"))))
             add(BinaryXmlWriter.XmlNode("iconupon", listOf(BinaryXmlWriter.XmlAttr(name = "img1", stringValue = "iconupon"))))
             add(BinaryXmlWriter.XmlNode("scale", listOf(BinaryXmlWriter.XmlAttr(name = "factor", stringValue = "0.76"))))
-            add(
-                BinaryXmlWriter.XmlNode(
-                    "calendar",
-                    listOf(
-                        BinaryXmlWriter.XmlAttr(name = "component", stringValue = "ComponentInfo{com.samsung.android.calendar/com.samsung.android.app.calendar.activity.MainActivity}"),
-                        BinaryXmlWriter.XmlAttr(name = "prefix", stringValue = "ic_calendar_")
+            for (calendar in calendars) {
+                add(
+                    BinaryXmlWriter.XmlNode(
+                        "calendar",
+                        listOf(
+                            BinaryXmlWriter.XmlAttr(name = "component", stringValue = calendar),
+                            BinaryXmlWriter.XmlAttr(name = "prefix", stringValue = "ic_calendar_")
+                        )
                     )
                 )
-            )
-            add(
-                BinaryXmlWriter.XmlNode(
-                    "calendar",
-                    listOf(
-                        BinaryXmlWriter.XmlAttr(name = "component", stringValue = "ComponentInfo{com.google.android.calendar/com.android.calendar.AllInOneActivity}"),
-                        BinaryXmlWriter.XmlAttr(name = "prefix", stringValue = "ic_calendar_")
-                    )
-                )
-            )
+            }
             for ((comp, resName) in mappings) {
                 add(
                     BinaryXmlWriter.XmlNode(
@@ -454,10 +522,10 @@ object DynamicIconPackApkBuilder {
         return BinaryXmlWriter.encode(BinaryXmlWriter.XmlNode("resources", children = children), includeAndroidNamespace = false)
     }
 
-    private fun buildDrawableCatalogXmlText(drawables: List<String>): String {
+    private fun buildDrawableCatalogXmlText(drawables: List<String>, title: String): String {
         val sb = StringBuilder(drawables.size * 40 + 128)
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n")
-        sb.append("    <category title=\"My Custom Pack\" />\n")
+        sb.append("    <category title=\"").append(escapeXmlAttr(title)).append("\" />\n")
         for (d in drawables) {
             sb.append("    <item drawable=\"").append(d).append("\" />\n")
         }
@@ -465,9 +533,9 @@ object DynamicIconPackApkBuilder {
         return sb.toString()
     }
 
-    private fun buildDrawableCatalogBinaryXml(drawables: List<String>): ByteArray {
+    private fun buildDrawableCatalogBinaryXml(drawables: List<String>, title: String): ByteArray {
         val children = ArrayList<BinaryXmlWriter.XmlNode>(drawables.size + 1).apply {
-            add(BinaryXmlWriter.XmlNode("category", listOf(BinaryXmlWriter.XmlAttr(name = "title", stringValue = "My Custom Pack"))))
+            add(BinaryXmlWriter.XmlNode("category", listOf(BinaryXmlWriter.XmlAttr(name = "title", stringValue = title))))
             for (d in drawables) {
                 add(BinaryXmlWriter.XmlNode("item", listOf(BinaryXmlWriter.XmlAttr(name = "drawable", stringValue = d))))
             }
@@ -529,13 +597,6 @@ object DynamicIconPackApkBuilder {
         }
         canvas.drawPath(path, rimPaint)
         return bmp
-    }
-
-    private fun bitmapToPngBytes(bitmap: Bitmap): ByteArray {
-        return ByteArrayOutputStream().use { baos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
-            baos.toByteArray()
-        }
     }
 
     private fun escapeXmlAttr(value: String): String {

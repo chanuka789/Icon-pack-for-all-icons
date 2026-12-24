@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Icon Pack For All Icons</string>
-    <string name="icon_picker_label">Pick Icon (Icon Pack For All)</string>
-    <string name="widget_name">Themed App Icon (Badge-Free 1×1)</string>
-    <string name="widget_description">Place any app icon in your custom pack style without the Android shortcut badge. Automatically syncs with Day/Night and Dynamic Calendar.</string>
-    <string name="widget_config_label">Choose App &amp; Icon</string>
+    <string name="icon_picker_label">Pick an icon</string>
+    <string name="widget_name">Icon widget</string>
+    <string name="widget_description">One app icon in your style, without the corner badge. Follows day, night and today\'s date.</string>
+    <string name="widget_setup_hint">Tap to choose</string>
+    <string name="widget_config_label">Icon widget</string>
 </resources>

@@ -2,9 +2,11 @@ package com.iconpackforall.app.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.iconpackforall.app.engine.AppUiThemeMode
@@ -17,14 +19,17 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.iconPackDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "icon_pack_settings"
+    name = "icon_pack_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 data class AppSettingsState(
     val activeTheme: IconThemeConfig = IconThemeConfig(),
     val previewWallpaper: PreviewWallpaper = PreviewWallpaper.DARK_AURORA,
     val uiThemeMode: AppUiThemeMode = AppUiThemeMode.SYSTEM,
-    val useDynamicColorUi: Boolean = true
+    val useDynamicColorUi: Boolean = false,
+    /** The style the last pack APK was built from, so the app can say when the installed pack is behind. */
+    val lastBuiltTheme: IconThemeConfig? = null
 )
 
 class ThemeSettingsStore(private val context: Context) {
@@ -38,6 +43,7 @@ class ThemeSettingsStore(private val context: Context) {
         val ACTIVE_THEME_JSON = stringPreferencesKey("active_theme_json")
         val PREVIEW_WALLPAPER = stringPreferencesKey("preview_wallpaper")
         val UI_THEME_MODE = stringPreferencesKey("ui_theme_mode")
+        val LAST_BUILT_THEME_JSON = stringPreferencesKey("last_built_theme_json")
         val USE_DYNAMIC_COLOR_UI = booleanPreferencesKey("use_dynamic_color_ui")
     }
 
@@ -58,7 +64,10 @@ class ThemeSettingsStore(private val context: Context) {
             activeTheme = config,
             previewWallpaper = wallpaper,
             uiThemeMode = uiMode,
-            useDynamicColorUi = prefs[Keys.USE_DYNAMIC_COLOR_UI] ?: true
+            useDynamicColorUi = prefs[Keys.USE_DYNAMIC_COLOR_UI] ?: false,
+            lastBuiltTheme = prefs[Keys.LAST_BUILT_THEME_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<IconThemeConfig>(raw) }.getOrNull()
+            }
         )
     }
 
@@ -67,6 +76,12 @@ class ThemeSettingsStore(private val context: Context) {
     suspend fun saveActiveTheme(config: IconThemeConfig) {
         context.iconPackDataStore.edit { prefs ->
             prefs[Keys.ACTIVE_THEME_JSON] = json.encodeToString(config)
+        }
+    }
+
+    suspend fun saveLastBuiltTheme(config: IconThemeConfig) {
+        context.iconPackDataStore.edit { prefs ->
+            prefs[Keys.LAST_BUILT_THEME_JSON] = json.encodeToString(config)
         }
     }
 

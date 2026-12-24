@@ -2,35 +2,38 @@ package com.iconpackforall.app.engine
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import java.time.LocalDate
 
 /**
- * Thread-safe memory cache for rendered themed icon bitmaps to keep scrolling 60/120fps smooth.
+ * Thread-safe memory cache for rendered themed icon bitmaps to keep scrolling smooth.
+ *
+ * Every input that changes the picture is part of the key (including today's date for live calendars
+ * and the wallpaper palette for Material You), so nothing has to be flushed when the style changes and
+ * two different styles can never be mixed up by a hash collision.
  */
-class IconBitmapCache(maxSizeKb: Int = 24 * 1024) {
+class IconBitmapCache(maxSizeKb: Int = 32 * 1024) {
 
-    private val cache = object : LruCache<String, Bitmap>(maxSizeKb) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return (value.byteCount / 1024).coerceAtLeast(1)
-        }
+    data class Key(
+        val iconId: String,
+        val config: IconThemeConfig,
+        val override: PerAppOverride?,
+        val isSystemDark: Boolean,
+        val sizePx: Int,
+        val date: LocalDate?,
+        val palette: DynamicPaletteTokens?
+    )
+
+    private val cache = object : LruCache<Key, Bitmap>(maxSizeKb) {
+        override fun sizeOf(key: Key, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    fun get(key: String): Bitmap? = cache.get(key)
+    fun get(key: Key): Bitmap? = cache.get(key)
 
-    fun put(key: String, bitmap: Bitmap) {
+    fun put(key: Key, bitmap: Bitmap) {
         cache.put(key, bitmap)
     }
 
     fun clear() {
         cache.evictAll()
-    }
-
-    fun buildKey(
-        packageName: String,
-        config: IconThemeConfig,
-        override: PerAppOverride?,
-        isSystemDark: Boolean,
-        sizePx: Int
-    ): String {
-        return "$packageName|${config.hashCode()}|${override.hashCode()}|$isSystemDark|$sizePx"
     }
 }

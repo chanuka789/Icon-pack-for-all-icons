@@ -131,19 +131,19 @@ object ColorHarmony {
         val hsl = toHsl(foreground)
         val shouldDarken = bgLum > 0.35
 
-        // Step lightness away from background while keeping brand hue intact
-        for (step in 1..14) {
-            val candidateL = if (shouldDarken) {
-                (hsl[2] - step * 0.06f).coerceIn(0.05f, 0.96f)
-            } else {
-                (hsl[2] + step * 0.06f).coerceIn(0.05f, 0.96f)
-            }
-            val candidate = fromHsl(hsl[0], hsl[1].coerceAtMost(0.85f), candidateL)
-            if (contrastRatio(candidate, background) >= minRatio) {
-                return candidate
+        // Step lightness away from the background while keeping the hue. Mid-tone backgrounds can be too
+        // dark for a dark symbol or too light for a light one, so the other direction is tried as well.
+        for (darken in listOf(shouldDarken, !shouldDarken)) {
+            for (step in 1..16) {
+                val shift = step * 0.06f
+                val candidateL = (if (darken) hsl[2] - shift else hsl[2] + shift).coerceIn(0.05f, 0.96f)
+                val candidate = fromHsl(hsl[0], hsl[1].coerceAtMost(0.85f), candidateL)
+                if (contrastRatio(candidate, background) >= minRatio) return candidate
             }
         }
-        return if (shouldDarken) 0xFF111318.toInt() else 0xFFF8FAFC.toInt()
+        val ink = 0xFF111318.toInt()
+        val paper = 0xFFF8FAFC.toInt()
+        return if (contrastRatio(ink, background) >= contrastRatio(paper, background)) ink else paper
     }
 
     /**
@@ -162,7 +162,7 @@ object ColorHarmony {
                 }
             }
         }
-        val index = abs(packageName.hashCode()) % CuratedPalettes.googleFourColors.size
+        val index = Math.floorMod(packageName.hashCode(), CuratedPalettes.googleFourColors.size)
         return CuratedPalettes.googleFourColors[index]
     }
 
@@ -322,5 +322,5 @@ object ColorHarmony {
         )
     }
 
-    fun toHex(color: Int): String = String.format("#%06X", 0xFFFFFF and color)
+    fun toHex(color: Int): String = String.format(java.util.Locale.ROOT, "#%06X", 0xFFFFFF and color)
 }

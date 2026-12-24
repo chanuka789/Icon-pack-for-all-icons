@@ -85,7 +85,7 @@ object IconRenderer {
             opticalNormalize = effectiveConfig.opticalNormalize,
             fgScale = scale,
             symbolId = override?.customSymbolId ?: "folder",
-            emojiOrText = source.label.take(1).uppercase(Locale.getDefault()),
+            emojiOrText = Graphemes.take(source.label, 1).uppercase(Locale.getDefault()),
             photoBitmap = null,
             labelForMonogram = source.label,
             calendarDate = calendarDate
@@ -107,25 +107,7 @@ object IconRenderer {
         val brandColor = extractedSource?.dominantBrandColor
             ?: BuiltinSymbols.findById(recipe.symbolId).defaultBrandColor
 
-        val tempConfig = IconThemeConfig(
-            colorMode = recipe.colorMode,
-            variant = recipe.variant,
-            shape = recipe.shape,
-            finish = recipe.finish,
-            extractionMode = recipe.extractionMode,
-            bgFillMode = recipe.bgFillMode,
-            customBgColor = recipe.bgColor,
-            customBgGradientEnd = recipe.bgGradientEnd,
-            gradientAngleDeg = recipe.gradientAngleDeg,
-            customFgColor = recipe.fgColor,
-            fgScale = recipe.fgScale,
-            enableGlow = recipe.enableGlow,
-            enableBorder = recipe.enableBorder,
-            stripLegacyBackground = recipe.stripLegacyBackground,
-            opticalNormalize = recipe.opticalNormalize,
-            autoContrastGuard = recipe.autoContrastGuard,
-            autoDayNightSync = false
-        )
+        val tempConfig = recipe.toThemeConfig()
 
         val resolvedColors = ColorHarmony.resolveColors(
             packageName = recipe.targetPackageName.ifBlank { recipe.label },
@@ -157,6 +139,61 @@ object IconRenderer {
             labelForMonogram = recipe.label,
             calendarDate = calendarDate
         )
+    }
+
+    /**
+     * Splits an edited icon into adaptive foreground/background layers, whatever its source
+     * (app artwork, symbol, text, photo or calendar).
+     */
+    fun renderEditorAdaptiveLayers(
+        recipe: IconEditorRecipe,
+        extractedSource: ExtractedIconSource?,
+        photoBitmap: Bitmap?,
+        dynamicTokens: DynamicPaletteTokens,
+        isSystemDark: Boolean,
+        sizePx: Int = 512
+    ): AdaptiveIconLayers {
+        val config = recipe.toThemeConfig()
+        val colors = ColorHarmony.resolveColors(
+            packageName = recipe.targetPackageName.ifBlank { recipe.label },
+            dominantBrandColor = extractedSource?.dominantBrandColor
+                ?: BuiltinSymbols.findById(recipe.symbolId).defaultBrandColor,
+            config = config,
+            dynamicTokens = dynamicTokens,
+            isSystemDark = isSystemDark,
+            invertContrast = recipe.invertContrast
+        )
+        val background = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val fullRect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        Canvas(background).drawRect(
+            fullRect,
+            createBackgroundPaint(fullRect, recipe.bgFillMode, recipe.gradientAngleDeg, colors, recipe.finish)
+        )
+        val foreground = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val inset = sizePx * (18f / 108f)
+        drawForegroundLayer(
+            canvas = Canvas(foreground),
+            targetBounds = if (recipe.sourceType == ForegroundSourceType.GALLERY_PHOTO) {
+                fullRect // a photo fills the whole icon, the launcher crops it
+            } else {
+                RectF(inset, inset, sizePx - inset, sizePx - inset)
+            },
+            sourceType = recipe.sourceType,
+            extractedSource = extractedSource,
+            extractionMode = recipe.extractionMode,
+            stripLegacyBackground = recipe.stripLegacyBackground,
+            opticalNormalize = recipe.opticalNormalize,
+            fgScale = recipe.fgScale * 0.92f,
+            resolvedColors = colors,
+            symbolId = recipe.symbolId,
+            emojiOrText = recipe.emojiOrText,
+            photoBitmap = photoBitmap,
+            labelForMonogram = recipe.label,
+            enableGlow = recipe.enableGlow,
+            calendarDate = LocalDate.now()
+        )
+        val preview = renderEditorRecipe(recipe, extractedSource, photoBitmap, dynamicTokens, isSystemDark, sizePx)
+        return AdaptiveIconLayers(foreground = foreground, background = background, preview = preview)
     }
 
     /**
@@ -217,10 +254,10 @@ object IconRenderer {
             extractionMode = override?.extractionMode ?: effectiveConfig.extractionMode,
             stripLegacyBackground = effectiveConfig.stripLegacyBackground,
             opticalNormalize = effectiveConfig.opticalNormalize,
-            fgScale = effectiveConfig.fgScale * 0.92f,
+            fgScale = effectiveConfig.fgScale * (override?.scaleBoost ?: 1f) * 0.92f,
             resolvedColors = resolvedColors,
             symbolId = symbolId ?: override?.customSymbolId ?: "folder",
-            emojiOrText = source?.label?.take(1) ?: "A",
+            emojiOrText = Graphemes.take(source?.label ?: "A", 1),
             photoBitmap = null,
             labelForMonogram = source?.label ?: "App",
             enableGlow = effectiveConfig.enableGlow,
@@ -254,7 +291,8 @@ object IconRenderer {
         isSystemDark: Boolean,
         sizePx: Int = 192,
         isDynamicCalendar: Boolean = false,
-        calendarDate: LocalDate = LocalDate.now()
+        calendarDate: LocalDate = LocalDate.now(),
+        showWeekday: Boolean = true
     ): Bitmap {
         val symbol = BuiltinSymbols.findById(symbolId)
         val effectiveConfig = ColorHarmony.resolveEffectiveTheme(config, isSystemDark)
@@ -281,10 +319,11 @@ object IconRenderer {
             opticalNormalize = true,
             fgScale = effectiveConfig.fgScale,
             symbolId = symbolId,
-            emojiOrText = label.take(1),
+            emojiOrText = Graphemes.take(label, 1),
             photoBitmap = null,
             labelForMonogram = label,
-            calendarDate = calendarDate
+            calendarDate = calendarDate,
+            showWeekday = showWeekday
         )
     }
 
@@ -307,7 +346,8 @@ object IconRenderer {
         emojiOrText: String,
         photoBitmap: Bitmap?,
         labelForMonogram: String,
-        calendarDate: LocalDate
+        calendarDate: LocalDate,
+        showWeekday: Boolean = true
     ): Bitmap {
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -347,14 +387,15 @@ object IconRenderer {
             extractionMode = extractionMode,
             stripLegacyBackground = stripLegacyBackground,
             opticalNormalize = opticalNormalize,
-            fgScale = fgScale,
+            fgScale = fgScale * roomInside(shape),
             resolvedColors = resolvedColors,
             symbolId = symbolId,
             emojiOrText = emojiOrText,
             photoBitmap = photoBitmap,
             labelForMonogram = labelForMonogram,
             enableGlow = enableGlow,
-            calendarDate = calendarDate
+            calendarDate = calendarDate,
+            showWeekday = showWeekday
         )
 
         // 4. Frosted Glass specular gloss highlight on top
@@ -375,57 +416,44 @@ object IconRenderer {
 
         canvas.restoreToCount(saveCount)
 
-        // 5. Outer / Ring Strokes (Google 4-Color Ring, Outline Ring Finish, or Subtle Rim Border)
+        // 5. Ring, outline or rim: a double-width stroke clipped to the shape hugs every corner exactly
+        fun strokeInside(width: Float, configure: Paint.() -> Unit) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = width * 2f
+                configure()
+            }
+            canvas.save()
+            canvas.clipPath(shapePath)
+            canvas.drawPath(shapePath, paint)
+            canvas.restore()
+        }
         when {
-            resolvedColors.useGoogleRingFrame -> {
-                val ringWidth = sizePx * 0.065f
-                val insetRect = RectF(iconRect).apply { inset(ringWidth / 2f, ringWidth / 2f) }
-                val ringPath = createShapePath(shape, insetRect)
-                val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = ringWidth
-                    shader = SweepGradient(
-                        iconRect.centerX(),
-                        iconRect.centerY(),
-                        intArrayOf(
-                            CuratedPalettes.GOOGLE_BLUE,
-                            CuratedPalettes.GOOGLE_RED,
-                            CuratedPalettes.GOOGLE_YELLOW,
-                            CuratedPalettes.GOOGLE_GREEN,
-                            CuratedPalettes.GOOGLE_BLUE
-                        ),
-                        null
-                    )
-                }
-                canvas.drawPath(ringPath, ringPaint)
+            resolvedColors.useGoogleRingFrame -> strokeInside(sizePx * 0.065f) {
+                shader = SweepGradient(
+                    iconRect.centerX(),
+                    iconRect.centerY(),
+                    intArrayOf(
+                        CuratedPalettes.GOOGLE_BLUE,
+                        CuratedPalettes.GOOGLE_RED,
+                        CuratedPalettes.GOOGLE_YELLOW,
+                        CuratedPalettes.GOOGLE_GREEN,
+                        CuratedPalettes.GOOGLE_BLUE
+                    ),
+                    null
+                )
             }
 
-            finish == IconFinish.OUTLINE_RING -> {
-                val ringWidth = sizePx * 0.055f
-                val insetRect = RectF(iconRect).apply { inset(ringWidth / 2f, ringWidth / 2f) }
-                val ringPath = createShapePath(shape, insetRect)
-                val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = ringWidth
-                    color = resolvedColors.foregroundTint
-                }
-                canvas.drawPath(ringPath, ringPaint)
+            finish == IconFinish.OUTLINE_RING -> strokeInside(sizePx * 0.055f) {
+                color = resolvedColors.foregroundTint
             }
 
-            enableBorder && bgFillMode != BackgroundFillMode.TRANSPARENT -> {
-                val borderWidth = sizePx * 0.022f
-                val insetRect = RectF(iconRect).apply { inset(borderWidth / 2f, borderWidth / 2f) }
-                val borderPath = createShapePath(shape, insetRect)
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = borderWidth
-                    color = if (finish == IconFinish.FROSTED_GLASS) {
-                        ColorHarmony.argb(140, 255, 255, 255)
-                    } else {
-                        resolvedColors.borderColor
-                    }
+            enableBorder && bgFillMode != BackgroundFillMode.TRANSPARENT -> strokeInside(sizePx * 0.022f) {
+                color = if (finish == IconFinish.FROSTED_GLASS) {
+                    ColorHarmony.argb(140, 255, 255, 255)
+                } else {
+                    resolvedColors.borderColor
                 }
-                canvas.drawPath(borderPath, borderPaint)
             }
         }
 
@@ -447,7 +475,8 @@ object IconRenderer {
         photoBitmap: Bitmap?,
         labelForMonogram: String,
         enableGlow: Boolean,
-        calendarDate: LocalDate
+        calendarDate: LocalDate,
+        showWeekday: Boolean = true
     ) {
         val cx = targetBounds.centerX()
         val cy = targetBounds.centerY()
@@ -475,7 +504,7 @@ object IconRenderer {
 
         when (sourceType) {
             ForegroundSourceType.DYNAMIC_CALENDAR -> {
-                drawDynamicCalendar(canvas, fgRect, resolvedColors, calendarDate)
+                drawDynamicCalendar(canvas, fgRect, resolvedColors, calendarDate, showWeekday)
             }
 
             ForegroundSourceType.BUILTIN_SYMBOL -> {
@@ -484,7 +513,7 @@ object IconRenderer {
             }
 
             ForegroundSourceType.EMOJI_OR_TEXT -> {
-                val display = emojiOrText.ifBlank { labelForMonogram.take(1).uppercase(Locale.getDefault()) }
+                val display = emojiOrText.ifBlank { monogramOf(labelForMonogram) }
                 drawTextMonogram(canvas, fgRect, display, resolvedColors)
             }
 
@@ -494,20 +523,20 @@ object IconRenderer {
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
                     canvas.drawBitmap(photoBitmap, srcRect, targetBounds, paint)
                 } else {
-                    drawTextMonogram(canvas, fgRect, labelForMonogram.take(1), resolvedColors)
+                    drawTextMonogram(canvas, fgRect, monogramOf(labelForMonogram), resolvedColors)
                 }
             }
 
             ForegroundSourceType.REAL_APP_ICON -> {
                 if (extractedSource == null) {
-                    drawTextMonogram(canvas, fgRect, labelForMonogram.take(1), resolvedColors)
+                    drawTextMonogram(canvas, fgRect, monogramOf(labelForMonogram), resolvedColors)
                     return
                 }
                 if (extractionMode == ForegroundExtractionMode.MONOGRAM_LETTER) {
                     drawTextMonogram(
                         canvas,
                         fgRect,
-                        labelForMonogram.trim().take(1).uppercase(Locale.getDefault()).ifBlank { "A" },
+                        monogramOf(labelForMonogram),
                         resolvedColors
                     )
                     return
@@ -538,8 +567,9 @@ object IconRenderer {
                     }
 
                     ForegroundExtractionMode.EDGE_OUTLINE -> {
-                        val edgeMask = IconExtractor.createEdgeOutlineBitmap(baseBitmap)
-                        val edgeBounds = IconExtractor.computeOpticalBounds(edgeMask)
+                        val masks = extractedSource.masks(useStripped)
+                        val edgeMask = masks.edges
+                        val edgeBounds = masks.edgeBounds
                         drawTintedGlyphBitmap(
                             canvas = canvas,
                             glyphMask = edgeMask,
@@ -551,13 +581,24 @@ object IconRenderer {
                     }
 
                     ForegroundExtractionMode.MONOCHROME_GLYPH, ForegroundExtractionMode.AUTO_SMART -> {
-                        val monoSource = extractedSource.monochromeBitmap
-                            ?: IconExtractor.createSmartMonochromeMask(baseBitmap)
-                        val monoBounds = if (extractedSource.monochromeBitmap != null) {
-                            IconExtractor.computeOpticalBounds(monoSource)
-                        } else {
-                            IconExtractor.computeOpticalBounds(monoSource)
+                        val masks = extractedSource.masks(useStripped)
+                        val officialMono = extractedSource.monochromeBitmap
+                        if (extractionMode == ForegroundExtractionMode.AUTO_SMART &&
+                            officialMono == null && !masks.smartIsLegible
+                        ) {
+                            // A silhouette would hide the logo: keep the app's own artwork instead
+                            drawNormalizedBitmap(
+                                canvas = canvas,
+                                bitmap = baseBitmap,
+                                opticalBounds = baseBounds,
+                                dstRect = fgRect,
+                                opticalNormalize = opticalNormalize,
+                                paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                            )
+                            return
                         }
+                        val monoSource = officialMono ?: masks.smart
+                        val monoBounds = extractedSource.monochromeBounds ?: masks.smartBounds
                         drawTintedGlyphBitmap(
                             canvas = canvas,
                             glyphMask = monoSource,
@@ -667,7 +708,8 @@ object IconRenderer {
         canvas: Canvas,
         bounds: RectF,
         colors: ColorHarmony.ResolvedIconColors,
-        date: LocalDate
+        date: LocalDate,
+        showWeekday: Boolean
     ) {
         val dayOfWeek = date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()).uppercase(Locale.getDefault())
         val dayNum = date.dayOfMonth.toString()
@@ -696,7 +738,19 @@ object IconRenderer {
         )
         canvas.drawRoundRect(pillRect, bounds.height() * 0.10f, bounds.height() * 0.10f, pillPaint)
 
-        canvas.drawText(dayOfWeek, bounds.centerX(), bounds.top + bounds.height() * 0.27f, headerPaint)
+        if (showWeekday) {
+            // Some languages have long short names: shrink rather than spill out of the header
+            val maxWidth = pillRect.width() * 0.88f
+            val measured = headerPaint.measureText(dayOfWeek)
+            if (measured > maxWidth) headerPaint.textSize *= maxWidth / measured
+            canvas.drawText(dayOfWeek, bounds.centerX(), bounds.top + bounds.height() * 0.27f, headerPaint)
+        } else {
+            // Icon packs keep one picture per day of the month, so a weekday would be wrong most months
+            val ringY = pillRect.centerY()
+            val ringR = bounds.height() * 0.045f
+            canvas.drawCircle(bounds.centerX() - bounds.width() * 0.18f, ringY, ringR, headerPaint)
+            canvas.drawCircle(bounds.centerX() + bounds.width() * 0.18f, ringY, ringR, headerPaint)
+        }
         canvas.drawText(dayNum, bounds.centerX(), bounds.top + bounds.height() * 0.88f, dayPaint)
     }
 
@@ -706,16 +760,19 @@ object IconRenderer {
         text: String,
         colors: ColorHarmony.ResolvedIconColors
     ) {
-        val trimmed = text.take(3)
+        val pieces = Graphemes.split(text.trim()).take(3)
+        val trimmed = pieces.joinToString("")
         val textPaint = createForegroundPaint(bounds, colors).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = when (trimmed.length) {
+            textSize = when (pieces.size) {
                 1 -> bounds.height() * 0.72f
                 2 -> bounds.height() * 0.52f
                 else -> bounds.height() * 0.38f
             }
         }
+        val measured = textPaint.measureText(trimmed)
+        if (measured > bounds.width()) textPaint.textSize *= bounds.width() / measured
         val fm = textPaint.fontMetrics
         val baseline = bounds.centerY() - (fm.ascent + fm.descent) / 2f
         canvas.drawText(trimmed, bounds.centerX(), baseline, textPaint)
@@ -900,6 +957,17 @@ object IconRenderer {
         }
         return path
     }
+
+    /** Shapes that cut their corners leave less room, so a wide symbol would spill over the edge. */
+    private fun roomInside(shape: IconShape): Float = when (shape) {
+        IconShape.HEXAGON -> 0.80f
+        IconShape.CIRCLE -> 0.88f
+        IconShape.TEARDROP -> 0.92f
+        IconShape.SQUIRCLE, IconShape.ROUNDED_SQUARE -> 1f
+    }
+
+    private fun monogramOf(label: String): String =
+        Graphemes.take(label.trim(), 1).uppercase(Locale.getDefault()).ifBlank { "A" }
 
     fun isLikelyCalendarPackage(packageName: String): Boolean {
         val lower = packageName.lowercase(Locale.US)

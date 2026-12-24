@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Build
 import com.iconpackforall.app.data.apps.InstalledAppInfo
 import com.iconpackforall.app.data.apps.InstalledAppsRepository
@@ -17,25 +19,30 @@ import com.iconpackforall.app.data.local.ThemePresetEntity
 import com.iconpackforall.app.data.local.ThemeSettingsStore
 import com.iconpackforall.app.data.local.WidgetBindingEntity
 import com.iconpackforall.app.engine.AdaptiveIconLayers
+import com.iconpackforall.app.engine.AutoColorMode
 import com.iconpackforall.app.engine.DynamicPaletteTokens
 import com.iconpackforall.app.engine.ExtractedIconSource
 import com.iconpackforall.app.engine.IconBitmapCache
 import com.iconpackforall.app.engine.IconEditorRecipe
+import com.iconpackforall.app.engine.IconExtractor
 import com.iconpackforall.app.engine.IconRenderer
 import com.iconpackforall.app.engine.IconThemeConfig
 import com.iconpackforall.app.engine.PerAppOverride
 import com.iconpackforall.app.engine.PreviewWallpaper
 import com.iconpackforall.app.engine.AppUiThemeMode
+import com.iconpackforall.app.engine.SavedPresetRecipe
 import com.iconpackforall.app.engine.ThemeRecipeBundle
 import com.iconpackforall.app.launcher.widget.AppIconWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.LocalDate
 
 class IconPackRepository(private val appContext: Context) {
 
@@ -67,6 +74,19 @@ class IconPackRepository(private val appContext: Context) {
             }.toMap()
         }
 
+    private val _packageChanges = MutableStateFlow(0)
+
+    /** Ticks whenever an app (or the built icon pack) is installed, updated or removed. */
+    val packageChanges: StateFlow<Int> = _packageChanges
+
+    suspend fun onPackageChanged(packageName: String) {
+        appsRepository.invalidatePackage(packageName)
+        bitmapCache.clear()
+        refreshInstalledApps()
+        _packageChanges.value++
+        AppIconWidgetProvider.requestSyncAllWidgets(appContext)
+    }
+
     suspend fun refreshInstalledApps(forceReloadIcons: Boolean = false) {
         if (forceReloadIcons) bitmapCache.clear()
         appsRepository.refreshApps(forceReloadIcons)
@@ -74,7 +94,6 @@ class IconPackRepository(private val appContext: Context) {
 
     suspend fun updateActiveTheme(config: IconThemeConfig, syncWidgets: Boolean = true) {
         settingsStore.saveActiveTheme(config)
-        bitmapCache.clear()
         if (syncWidgets) {
             AppIconWidgetProvider.requestSyncAllWidgets(appContext)
         }
@@ -99,13 +118,11 @@ class IconPackRepository(private val appContext: Context) {
                 overrideJson = json.encodeToString(override)
             )
         )
-        bitmapCache.clear()
         AppIconWidgetProvider.requestSyncAllWidgets(appContext)
     }
 
     suspend fun clearPerAppOverride(packageName: String) {
         database.appOverrideDao().deleteByPackage(packageName)
-        bitmapCache.clear()
         AppIconWidgetProvider.requestSyncAllWidgets(appContext)
     }
 
@@ -117,42 +134,107 @@ class IconPackRepository(private val appContext: Context) {
     suspend fun saveCustomIcon(
         recipe: IconEditorRecipe,
         renderedBitmap: Bitmap,
-        isFavorite: Boolean = true
+        isFavorite: Boolean = false,
+        existingId: Long? = null
     ): Long {
         val path = IconExporter.saveInternalIconPng(appContext, renderedBitmap, recipe.label)
         val now = System.currentTimeMillis()
-        return database.customIconDao().upsert(
+        val previous = existingId?.let { database.customIconDao().getById(it) }
+        val id = database.customIconDao().upsert(
             CustomIconEntity(
+                id = previous?.id ?: 0L,
                 targetPackageName = recipe.targetPackageName,
                 targetActivityName = recipe.targetActivityName,
                 label = recipe.label,
                 recipeJson = json.encodeToString(recipe),
                 renderedPngPath = path,
-                isFavorite = isFavorite,
-                createdAt = now,
+                isFavorite = previous?.isFavorite ?: isFavorite,
+                createdAt = previous?.createdAt ?: now,
                 updatedAt = now
             )
         )
+        if (previous != null) {
+            deleteIconFile(previous)
+            // Widgets showing this saved icon pick up the edit
+            AppIconWidgetProvider.requestSyncAllWidgets(appContext)
+        }
+        return id
     }
 
     suspend fun toggleFavorite(id: Long, isFavorite: Boolean) {
         database.customIconDao().setFavorite(id, isFavorite)
     }
 
-    suspend fun deleteCustomIcon(entity: CustomIconEntity) {
+    /** Removes the icon from the library but keeps its picture, so the removal can still be undone. */
+    suspend fun removeCustomIcon(entity: CustomIconEntity) {
         database.customIconDao().deleteById(entity.id)
+    }
+
+    suspend fun restoreCustomIcon(entity: CustomIconEntity) {
+        database.customIconDao().upsert(entity)
+    }
+
+    suspend fun deleteIconFile(entity: CustomIconEntity) {
         withContext(Dispatchers.IO) {
             runCatching { File(entity.renderedPngPath).delete() }
         }
     }
 
+    /** Saves a named look. Saving under a name that already exists updates it instead of adding a twin. */
     suspend fun saveThemePreset(name: String, config: IconThemeConfig): Long {
+        val cleanName = name.trim().ifBlank { "My pack" }
+        val existing = database.themePresetDao().findByName(cleanName)
         return database.themePresetDao().insert(
             ThemePresetEntity(
-                name = name.ifBlank { "Custom Preset" },
+                id = existing?.id ?: 0L,
+                name = cleanName,
                 configJson = json.encodeToString(config)
             )
         )
+    }
+
+    suspend fun restoreThemePreset(entity: ThemePresetEntity) {
+        database.themePresetDao().insert(entity)
+    }
+
+    suspend fun saveLastBuiltTheme(config: IconThemeConfig) = settingsStore.saveLastBuiltTheme(config)
+
+    /**
+     * Copies a picked photo into app storage (upright and no larger than needed) and returns its path.
+     * Picker links expire, so keeping only the link would lose the picture the next time it is edited.
+     */
+    suspend fun importPhoto(uri: Uri): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bitmap = decodePhoto(uri) ?: return@runCatching null
+            val dir = File(appContext.filesDir, "editor_photos").apply { mkdirs() }
+            val file = File(dir, "photo_${System.currentTimeMillis()}.png")
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            file.absolutePath
+        }.getOrNull()
+    }
+
+    private fun decodePhoto(uri: Uri): Bitmap? {
+        val target = 1024
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+            return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > target) {
+                    val scale = target.toFloat() / longest
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= target) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
     }
 
     suspend fun deleteThemePreset(id: Long) {
@@ -180,15 +262,19 @@ class IconPackRepository(private val appContext: Context) {
         isSystemDark: Boolean = isDeviceDarkMode(),
         sizePx: Int = 192
     ): Bitmap? {
-        val key = bitmapCache.buildKey(app.packageName, config, override, isSystemDark, sizePx)
+        val tokens = resolveDynamicPaletteTokens(isSystemDark)
+        val key = cacheKey(
+            app.packageName, config, override, isSystemDark, sizePx, tokens,
+            showsDate = override?.useDynamicCalendar == true || IconRenderer.isLikelyCalendarPackage(app.packageName)
+        )
         bitmapCache.get(key)?.let { return it }
 
-        val source = appsRepository.getExtractedSource(app) ?: return null
+        val source = sourceFor(app, sizePx) ?: return null
         return withContext(Dispatchers.Default) {
             val rendered = IconRenderer.renderAppIcon(
                 source = source,
                 config = config,
-                dynamicTokens = resolveDynamicPaletteTokens(isSystemDark),
+                dynamicTokens = tokens,
                 isSystemDark = isSystemDark,
                 override = override,
                 sizePx = sizePx
@@ -205,7 +291,7 @@ class IconPackRepository(private val appContext: Context) {
         isSystemDark: Boolean = isDeviceDarkMode(),
         sizePx: Int = 512
     ): AdaptiveIconLayers? {
-        val source = appsRepository.getExtractedSource(app) ?: return null
+        val source = sourceFor(app, sizePx) ?: return null
         return withContext(Dispatchers.Default) {
             IconRenderer.renderAdaptiveLayers(
                 source = source,
@@ -224,14 +310,15 @@ class IconPackRepository(private val appContext: Context) {
         isSystemDark: Boolean = isDeviceDarkMode(),
         sizePx: Int = 192
     ): Bitmap {
-        val key = bitmapCache.buildKey(item.id, config, null, isSystemDark, sizePx)
+        val tokens = resolveDynamicPaletteTokens(isSystemDark)
+        val key = cacheKey(item.id, config, null, isSystemDark, sizePx, tokens, showsDate = item.isDynamicCalendar)
         bitmapCache.get(key)?.let { return it }
         return withContext(Dispatchers.Default) {
             val rendered = IconRenderer.renderBuiltinUtilityIcon(
                 symbolId = item.symbolId,
                 label = item.label,
                 config = config,
-                dynamicTokens = resolveDynamicPaletteTokens(isSystemDark),
+                dynamicTokens = tokens,
                 isSystemDark = isSystemDark,
                 sizePx = sizePx,
                 isDynamicCalendar = item.isDynamicCalendar
@@ -245,6 +332,58 @@ class IconPackRepository(private val appContext: Context) {
         return appsRepository.getExtractedSource(packageName, fallbackLabel)
     }
 
+    private suspend fun sourceFor(app: InstalledAppInfo, sizePx: Int): ExtractedIconSource? =
+        if (sizePx > IconExtractor.PREVIEW_SIZE) {
+            appsRepository.getExportSource(app.packageName, app.label)
+        } else {
+            appsRepository.getExtractedSource(app)
+        }
+
+    private fun cacheKey(
+        id: String,
+        config: IconThemeConfig,
+        override: PerAppOverride?,
+        isDark: Boolean,
+        sizePx: Int,
+        tokens: DynamicPaletteTokens,
+        showsDate: Boolean
+    ) = IconBitmapCache.Key(
+        iconId = id,
+        config = config,
+        override = override,
+        isSystemDark = isDark,
+        sizePx = sizePx,
+        date = if (showsDate) LocalDate.now() else null,
+        palette = tokens.takeIf {
+            config.colorMode == AutoColorMode.MATERIAL_YOU || config.nightColorMode == AutoColorMode.MATERIAL_YOU
+        }
+    )
+
+    /** Renders an edited icon at full detail, for saving, pinning and exporting. */
+    suspend fun renderRecipe(recipe: IconEditorRecipe, isDark: Boolean, sizePx: Int = 512): Bitmap {
+        val source = recipeSource(recipe, export = sizePx > IconExtractor.PREVIEW_SIZE * 2)
+        val photo = recipe.photoUriString?.let { loadSavedBitmap(it) }
+        return withContext(Dispatchers.Default) {
+            IconRenderer.renderEditorRecipe(recipe, source, photo, resolveDynamicPaletteTokens(isDark), isDark, sizePx)
+        }
+    }
+
+    suspend fun renderRecipeLayers(recipe: IconEditorRecipe, isDark: Boolean, sizePx: Int = 512): AdaptiveIconLayers {
+        val source = recipeSource(recipe, export = true)
+        val photo = recipe.photoUriString?.let { loadSavedBitmap(it) }
+        return withContext(Dispatchers.Default) {
+            IconRenderer.renderEditorAdaptiveLayers(
+                recipe, source, photo, resolveDynamicPaletteTokens(isDark), isDark, sizePx
+            )
+        }
+    }
+
+    private suspend fun recipeSource(recipe: IconEditorRecipe, export: Boolean): ExtractedIconSource? {
+        val pkg = recipe.targetPackageName
+        if (pkg.isBlank() || pkg.startsWith("utility.")) return null
+        return if (export) appsRepository.getExportSource(pkg, recipe.label) else getExtractedSource(pkg, recipe.label)
+    }
+
     /**
      * Exports the active theme, per-app overrides, and saved custom icon recipes as an offline `.ipfa` JSON bundle.
      */
@@ -254,17 +393,22 @@ class IconPackRepository(private val appContext: Context) {
             runCatching { json.decodeFromString<PerAppOverride>(it.overrideJson) }.getOrNull()
         }
         val recipes = database.customIconDao().getAllSync().mapNotNull { decodeRecipe(it) }
+        val presets = database.themePresetDao().getAllSync().mapNotNull { entity ->
+            decodeThemePreset(entity)?.let { SavedPresetRecipe(entity.name, it) }
+        }
         val bundle = ThemeRecipeBundle(
             exportedAtEpochMs = System.currentTimeMillis(),
             activeTheme = activeTheme,
             perAppOverrides = overrides,
-            savedRecipes = recipes
+            savedRecipes = recipes,
+            savedPresets = presets
         )
         return IconExporter.serializeRecipeBundle(bundle)
     }
 
     /**
-     * Imports a `.ipfa` JSON recipe bundle and restores theme settings + per-app overrides offline.
+     * Imports a `.ipfa` JSON recipe bundle: theme, per-app overrides, saved packs and saved icons.
+     * Things that are already in the library are left alone, so importing twice does not create copies.
      */
     suspend fun importThemeRecipeBundleJson(rawJson: String): Result<ThemeRecipeBundle> {
         val parsed = IconExporter.deserializeRecipeBundle(rawJson)
@@ -278,7 +422,13 @@ class IconPackRepository(private val appContext: Context) {
                     )
                 )
             }
-            bitmapCache.clear()
+            bundle.savedPresets.forEach { saveThemePreset(it.name, it.config) }
+            val alreadySaved = database.customIconDao().getAllSync().mapNotNull { decodeRecipe(it) }.toSet()
+            val isDark = isDeviceDarkMode()
+            // Oldest first, so the library keeps its original order
+            bundle.savedRecipes.asReversed().filterNot { it in alreadySaved }.forEach { recipe ->
+                saveCustomIcon(recipe, renderRecipe(recipe, isDark))
+            }
             AppIconWidgetProvider.requestSyncAllWidgets(appContext)
         }
         return parsed

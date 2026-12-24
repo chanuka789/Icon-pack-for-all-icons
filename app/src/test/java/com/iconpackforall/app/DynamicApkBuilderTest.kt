@@ -71,7 +71,9 @@ class DynamicApkBuilderTest {
         assertTrue(result.apkFile.length() > 10_000)
 
         // Verify with real Android SDK 35 apksigner & aapt2 when present in the build environment!
-        val buildToolsDir = File("/opt/android-sdk/build-tools/35.0.0")
+        val sdk = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT") ?: "/opt/android-sdk"
+        val buildToolsDir = File(sdk, "build-tools").listFiles().orEmpty().filter { File(it, "aapt2").exists() }.maxOrNull()
+            ?: File("missing")
         if (buildToolsDir.exists()) {
             val apksigner = File(buildToolsDir, "apksigner")
             val verifyProc = ProcessBuilder(apksigner.absolutePath, "verify", "--verbose", outApk.absolutePath)
@@ -103,6 +105,38 @@ class DynamicApkBuilderTest {
             assertTrue("Drawables must NEVER use (anydpi) config (0xFFFE):\n$resOut", !resOut.contains("(anydpi)"))
         }
 
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun calendarsAndSecondLauncherEntriesAreMapped() {
+        val tempDir = Files.createTempDirectory("pack_test").toFile()
+        val icon = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) }
+        val png = java.io.ByteArrayOutputStream().also { icon.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        val result = DynamicIconPackApkBuilder.buildApkFromRenderedIcons(
+            packName = "Tom & Jerry <3",
+            config = IconThemeConfig(shape = IconShape.CIRCLE),
+            dynamicTokens = DynamicPaletteTokens(),
+            isSystemDark = false,
+            renderedApps = listOf(
+                ExportedAppIconInput("com.phone", listOf("com.phone.Dial", "com.phone.Contacts"), "Phone", png),
+                ExportedAppIconInput("org.my.calendar", listOf("org.my.calendar.Main"), "Agenda", png, isCalendar = true)
+            ),
+            credentials = MiniX509Generator.getOrCreateCredentials(File(tempDir, "signer")),
+            outputApk = File(tempDir, "pack.apk")
+        )
+        val filter = java.util.zip.ZipFile(result.apkFile).use { zip ->
+            zip.getInputStream(zip.getEntry("assets/appfilter.xml")).bufferedReader().readText()
+        }
+        assertTrue(filter.contains("""component="ComponentInfo{com.phone/com.phone.Dial}" drawable="app_0""""))
+        assertTrue(filter.contains("""component="ComponentInfo{com.phone/com.phone.Contacts}" drawable="app_0""""))
+        assertTrue(filter.contains("""<calendar component="ComponentInfo{org.my.calendar/org.my.calendar.Main}" prefix="ic_calendar_""""))
+        assertTrue("A frozen date must not ship", filter.contains("""component="ComponentInfo{org.my.calendar/org.my.calendar.Main}" drawable="ic_calendar_31""""))
+        // Names with special characters must still give valid XML
+        val catalogue = java.util.zip.ZipFile(result.apkFile).use { zip ->
+            zip.getInputStream(zip.getEntry("assets/drawable.xml")).readBytes()
+        }
+        javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(catalogue.inputStream())
         tempDir.deleteRecursively()
     }
 }

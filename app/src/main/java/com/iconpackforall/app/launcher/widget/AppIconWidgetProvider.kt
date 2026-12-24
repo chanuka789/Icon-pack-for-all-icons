@@ -1,5 +1,6 @@
 package com.iconpackforall.app.launcher.widget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -18,6 +19,8 @@ import com.iconpackforall.app.launcher.LaunchTrampolineActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.ZoneId
 
 /**
  * 1x1 Badge-Free Home Screen Icon Widget that works on EVERY launcher (Samsung One UI Home,
@@ -25,8 +28,8 @@ import kotlinx.coroutines.launch
  *
  * Automatically updates when:
  * - Global pack theme changes (ACTION_SYNC_ALL_WIDGETS)
- * - System Light/Dark mode switches (CONFIGURATION_CHANGED + Auto Day/Night Sync)
- * - The date changes at midnight (DATE_CHANGED for Dynamic Calendar widgets!)
+ * - System Light/Dark mode switches (sent by the app while it runs, otherwise at the next periodic update)
+ * - The date changes (own midnight alarm, because Android does not deliver DATE_CHANGED to widgets)
  */
 class AppIconWidgetProvider : AppWidgetProvider() {
 
@@ -35,6 +38,7 @@ class AppIconWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        scheduleMidnightUpdate(context)
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -52,14 +56,13 @@ class AppIconWidgetProvider : AppWidgetProvider() {
         val action = intent.action ?: return
         if (
             action == ACTION_SYNC_ALL_WIDGETS ||
-            action == Intent.ACTION_DATE_CHANGED ||
             action == Intent.ACTION_TIME_CHANGED ||
-            action == Intent.ACTION_TIMEZONE_CHANGED ||
-            action == Intent.ACTION_CONFIGURATION_CHANGED
+            action == Intent.ACTION_TIMEZONE_CHANGED
         ) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, AppIconWidgetProvider::class.java))
             if (ids.isNotEmpty()) {
+                scheduleMidnightUpdate(context)
                 val pending = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
@@ -72,6 +75,10 @@ class AppIconWidgetProvider : AppWidgetProvider() {
                 }
             }
         }
+    }
+
+    override fun onDisabled(context: Context) {
+        context.getSystemService(AlarmManager::class.java)?.cancel(midnightIntent(context))
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
@@ -91,6 +98,20 @@ class AppIconWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_SYNC_ALL_WIDGETS = "com.iconpackforall.app.ACTION_SYNC_ALL_WIDGETS"
 
+        private fun midnightIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            0,
+            Intent(context, AppIconWidgetProvider::class.java).setAction(ACTION_SYNC_ALL_WIDGETS),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        /** Keeps live calendar widgets on the right day. Inexact, so it needs no special permission. */
+        internal fun scheduleMidnightUpdate(context: Context) {
+            val alarms = context.getSystemService(AlarmManager::class.java) ?: return
+            val midnight = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            alarms.setWindow(AlarmManager.RTC, midnight + 1_000L, 10 * 60_000L, midnightIntent(context))
+        }
+
         fun requestSyncAllWidgets(context: Context) {
             val intent = Intent(context, AppIconWidgetProvider::class.java).apply {
                 action = ACTION_SYNC_ALL_WIDGETS
@@ -105,13 +126,19 @@ class AppIconWidgetProvider : AppWidgetProvider() {
         ) {
             val app = context.applicationContext as? IconPackApplication ?: return
             val repo = app.repository
-            val binding = repo.database.widgetBindingDao().getById(appWidgetId) ?: return
+            val binding = repo.database.widgetBindingDao().getById(appWidgetId)
+            if (binding == null) {
+                showSetupHint(context, appWidgetManager, appWidgetId)
+                return
+            }
             val bitmap = renderBitmapForBinding(repo, binding)
+            if (bitmap == null) { // the app was uninstalled: offer to choose another one
+                showSetupHint(context, appWidgetManager, appWidgetId)
+                return
+            }
             val views = RemoteViews(context.packageName, R.layout.widget_app_icon)
 
-            if (bitmap != null) {
-                views.setImageViewBitmap(R.id.widget_icon, bitmap)
-            }
+            views.setImageViewBitmap(R.id.widget_icon, bitmap)
             if (binding.showLabel) {
                 views.setViewVisibility(R.id.widget_label, View.VISIBLE)
                 views.setTextViewText(R.id.widget_label, binding.label)
@@ -135,6 +162,22 @@ class AppIconWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
             appWidgetManager.updateAppWidget(appWidgetId, views)
+        }
+
+        /** A widget that was placed without going through setup: a tap opens it. */
+        private fun showSetupHint(context: Context, manager: AppWidgetManager, appWidgetId: Int) {
+            val setup = Intent(context, WidgetConfigActivity::class.java)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val views = RemoteViews(context.packageName, R.layout.widget_app_icon)
+            views.setTextViewText(R.id.widget_label, context.getString(R.string.widget_setup_hint))
+            views.setOnClickPendingIntent(
+                R.id.widget_root,
+                PendingIntent.getActivity(
+                    context, appWidgetId, setup, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            manager.updateAppWidget(appWidgetId, views)
         }
 
         private suspend fun renderBitmapForBinding(

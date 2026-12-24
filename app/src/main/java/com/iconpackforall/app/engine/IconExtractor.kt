@@ -27,18 +27,45 @@ data class ExtractedIconSource(
     val hasAdaptiveLayers: Boolean,
     val opticalBoundsRaw: Rect,
     val opticalBoundsStripped: Rect
-)
+) {
+    // Per-pixel masks are the slowest part of a render, so each is computed once per source.
+    private val strippedMasks by lazy { GlyphMasks(strippedForegroundBitmap) }
+    private val rawMasks by lazy { GlyphMasks(foregroundBitmap) }
+
+    fun masks(stripped: Boolean): GlyphMasks = if (stripped) strippedMasks else rawMasks
+
+    val monochromeBounds: Rect? by lazy { monochromeBitmap?.let { IconExtractor.computeOpticalBounds(it) } }
+
+    /** Rough native memory held by this source, used to bound the source cache. */
+    val approxSizeKb: Int
+        get() = (fullBitmap.byteCount * 5 / 1024).coerceAtLeast(1)
+}
+
+class GlyphMasks(private val base: Bitmap) {
+    val smart: Bitmap by lazy { IconExtractor.createSmartMonochromeMask(base) }
+    val smartBounds: Rect by lazy { IconExtractor.computeOpticalBounds(smart) }
+    val edges: Bitmap by lazy { IconExtractor.createEdgeOutlineBitmap(base) }
+    val edgeBounds: Rect by lazy { IconExtractor.computeOpticalBounds(edges) }
+
+    /** False when a one-colour silhouette would lose the logo (a solid blob, or almost nothing left). */
+    val smartIsLegible: Boolean by lazy { IconExtractor.isLegibleSilhouette(base, smart, smartBounds) }
+}
 
 object IconExtractor {
 
-    private const val EXTRACT_SIZE = 192
+    /** Working size for on-screen previews. */
+    const val PREVIEW_SIZE = 192
+
+    /** Working size for exported PNGs and pack APKs, so large icons are not upscaled previews. */
+    const val EXPORT_SIZE = 432
 
     fun extract(
         packageName: String,
         label: String,
-        drawable: Drawable
+        drawable: Drawable,
+        sizePx: Int = PREVIEW_SIZE
     ): ExtractedIconSource {
-        val fullBitmap = drawableToBitmap(drawable, EXTRACT_SIZE)
+        val fullBitmap = drawableToBitmap(drawable, sizePx)
         var fgBitmap: Bitmap = fullBitmap
         var monoBitmap: Bitmap? = null
         var hasAdaptive = false
@@ -47,16 +74,18 @@ object IconExtractor {
             hasAdaptive = true
             drawable.foreground?.let { fg ->
                 // Adaptive icon foregrounds live in a 108dp canvas with a 72dp safe zone
-                fgBitmap = drawableToBitmap(fg, EXTRACT_SIZE)
+                fgBitmap = drawableToBitmap(fg, sizePx)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 drawable.monochrome?.let { mono ->
-                    monoBitmap = drawableToBitmap(mono, EXTRACT_SIZE)
+                    monoBitmap = drawableToBitmap(mono, sizePx)
                 }
             }
         }
 
-        val dominantBrandColor = extractBrandColor(fullBitmap, packageName)
+        // Always sampled at the preview size so an exported icon gets exactly the previewed colour
+        val colorSample = if (sizePx == PREVIEW_SIZE) fullBitmap else drawableToBitmap(drawable, PREVIEW_SIZE)
+        val dominantBrandColor = extractBrandColor(colorSample, packageName)
         val stripped = stripUniformBackground(fgBitmap)
         val rawBounds = computeOpticalBounds(fgBitmap)
         val strippedBounds = computeOpticalBounds(stripped)
@@ -204,10 +233,10 @@ object IconExtractor {
             if (y < h - 1) tryEnqueue(x, y + 1)
         }
 
-        // Safety guard: if flood fill wiped almost nothing or wiped > 94% (single-color silhouette), keep original
+        // Safety guard: if flood fill wiped almost nothing or wiped everything but edge pixels (single-color silhouette), keep original
         val denom = totalOpaqueInBounds.coerceAtLeast(1).toFloat()
         val removedFraction = removedOpaqueCount.toFloat() / denom
-        if (removedFraction < 0.08f || removedFraction > 0.94f) {
+        if (removedFraction < 0.08f || removedFraction > 0.98f) {
             return source
         }
 
@@ -254,7 +283,13 @@ object IconExtractor {
      * Extracts crisp Sobel edge-outline luminance alpha bitmap from complex/busy icons
      * (great for games or photographic app icons in Edge Outline mode!).
      */
-    fun createEdgeOutlineBitmap(source: Bitmap): Bitmap {
+    fun createEdgeOutlineBitmap(original: Bitmap): Bitmap {
+        // Line thickness depends on pixel size: normalise it so exports match the preview
+        val source = if (original.width > PREVIEW_SIZE) {
+            Bitmap.createScaledBitmap(original, PREVIEW_SIZE, PREVIEW_SIZE, true)
+        } else {
+            original
+        }
         val w = source.width
         val h = source.height
         val pixels = IntArray(w * h)
@@ -346,9 +381,49 @@ object IconExtractor {
             val maskAlpha = ((dist - 24) * 3.2f).toInt().coerceIn(0, 255)
             out[i] = if (maskAlpha > 32) ColorHarmony.argb(min(a, maskAlpha), 255, 255, 255) else 0
         }
+
+        // Nothing stands out from the corner color: the logo itself is one solid shape, so its outline is
+        // the symbol. (Subtracting it from itself would leave an empty icon.)
+        val kept = out.count { ColorHarmony.alpha(it) > 128 }
+        if (kept < opaqueInBox * 0.015f) {
+            for (i in pixels.indices) out[i] = ColorHarmony.withAlpha(0x00FFFFFF, ColorHarmony.alpha(pixels[i]))
+        }
         return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
             setPixels(out, 0, w, 0, 0, w, h)
         }
+    }
+
+    /**
+     * Decides whether a flat silhouette still tells you which app this is. Multi-colour artwork that
+     * collapses into one solid shape (or into a few specks) is better shown in its own colours.
+     */
+    fun isLegibleSilhouette(base: Bitmap, mask: Bitmap, maskBounds: Rect): Boolean {
+        val w = mask.width
+        val h = mask.height
+        val maskPixels = IntArray(w * h)
+        mask.getPixels(maskPixels, 0, w, 0, 0, w, h)
+        val basePixels = IntArray(w * h)
+        base.getPixels(basePixels, 0, w, 0, 0, w, h)
+
+        var solid = 0
+        val area = (maskBounds.width() * maskBounds.height()).coerceAtLeast(1)
+        val buckets = HashMap<Int, Int>()
+        for (y in maskBounds.top until maskBounds.bottom) {
+            for (x in maskBounds.left until maskBounds.right) {
+                val i = y * w + x
+                if (ColorHarmony.alpha(maskPixels[i]) < 128) continue
+                solid++
+                val p = basePixels[i]
+                val key = (ColorHarmony.red(p) shr 6 shl 4) or (ColorHarmony.green(p) shr 6 shl 2) or
+                    (ColorHarmony.blue(p) shr 6)
+                buckets[key] = (buckets[key] ?: 0) + 1
+            }
+        }
+        if (solid < w * h * 0.004f) return false
+        val colourful = buckets.values.count { it > solid * 0.08f }
+        val fill = solid.toFloat() / area
+        // A solid one-colour logo loses nothing when tinted; dense artwork with several colours does
+        return !((fill > 0.90f && colourful >= 2) || (fill > 0.70f && colourful >= 3))
     }
 
     private fun colorDistance(c1: Int, c2: Int): Int {
@@ -360,6 +435,6 @@ object IconExtractor {
 }
 
 private fun CuratedPalettes.pickFallbackByHash(key: String): Int {
-    val idx = abs(key.hashCode()) % quickSwatches.size
+    val idx = Math.floorMod(key.hashCode(), quickSwatches.size)
     return quickSwatches[idx]
 }

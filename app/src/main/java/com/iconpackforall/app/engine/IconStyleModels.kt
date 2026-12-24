@@ -4,22 +4,22 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class AutoColorMode(val displayName: String, val subtitle: String) {
-    AUTO_APP_DOMINANT("Auto App Color", "Extracts each app's real brand color"),
-    GOOGLE_COLORS("Google Colors", "4-color Google Blue, Red, Yellow & Green"),
-    MATERIAL_YOU("Material You", "Syncs with your wallpaper dynamic palette"),
-    CUSTOM_COLORS("Custom Colors", "Your chosen solid or gradient palette"),
-    DARK_OLED("Dark OLED", "Deep black canvas with glowing accents")
+    AUTO_APP_DOMINANT("App colors", "Every icon keeps its app's own brand color"),
+    GOOGLE_COLORS("Google", "Blue, red, yellow and green across the pack"),
+    MATERIAL_YOU("Wallpaper", "Follows the colors of your wallpaper"),
+    CUSTOM_COLORS("Custom", "Colors you choose, the same on every icon"),
+    DARK_OLED("OLED", "Black tiles with glowing symbols")
 }
 
 @Serializable
 enum class StyleVariant(val displayName: String) {
-    TONAL_CONTAINER("Tonal Pastel"),
-    VIBRANT_FILLED("Vibrant Fill"),
-    GOOGLE_SWEEP("4-Color Sweep"),
-    GOOGLE_RING("4-Color Ring"),
-    GOOGLE_TONAL("Google Tonal"),
-    OLED_BRAND_GLOW("Brand Glow"),
-    OLED_ACCENT_GLOW("Accent Glow")
+    TONAL_CONTAINER("Soft"),
+    VIBRANT_FILLED("Bold"),
+    GOOGLE_SWEEP("Sweep"),
+    GOOGLE_RING("Ring"),
+    GOOGLE_TONAL("Tonal"),
+    OLED_BRAND_GLOW("App colors"),
+    OLED_ACCENT_GLOW("One color")
 }
 
 @Serializable
@@ -33,19 +33,19 @@ enum class IconShape(val displayName: String) {
 
 @Serializable
 enum class IconFinish(val displayName: String) {
-    FLAT("Clean Flat"),
-    FROSTED_GLASS("Frosted Glass"),
-    SOFT_3D_EMBOSSED("Soft 3D"),
-    OUTLINE_RING("Outline Ring")
+    FLAT("Flat"),
+    FROSTED_GLASS("Glass"),
+    SOFT_3D_EMBOSSED("Raised"),
+    OUTLINE_RING("Outline")
 }
 
 @Serializable
 enum class ForegroundExtractionMode(val displayName: String, val description: String) {
-    AUTO_SMART("Auto Smart", "Uses monochrome/adaptive glyph & strips legacy boxes"),
-    MONOCHROME_GLYPH("Monochrome Tint", "Clean tinted silhouette for maximum uniformity"),
-    EDGE_OUTLINE("Edge Outline", "Extracts crisp line-art edges from complex/game icons"),
-    ORIGINAL_FOREGROUND("Original Color", "Keeps the real app's original colors on themed container"),
-    MONOGRAM_LETTER("Monogram Letter", "Clean bold initial letter fallback for busy icons")
+    AUTO_SMART("Automatic", "One color where the logo stays clear, original artwork where it would not"),
+    MONOCHROME_GLYPH("One color", "Always a clean single-color symbol"),
+    EDGE_OUTLINE("Line art", "Draws only the edges, good for games"),
+    ORIGINAL_FOREGROUND("Original", "Keeps the app's own artwork on your background"),
+    MONOGRAM_LETTER("Letter", "The first letter of the app name")
 }
 
 @Serializable
@@ -58,19 +58,19 @@ enum class BackgroundFillMode(val displayName: String) {
 
 @Serializable
 enum class ForegroundSourceType(val displayName: String) {
-    REAL_APP_ICON("Real App Icon"),
-    DYNAMIC_CALENDAR("Live Calendar"),
+    REAL_APP_ICON("App icon"),
+    DYNAMIC_CALENDAR("Calendar"),
     BUILTIN_SYMBOL("Symbol"),
-    EMOJI_OR_TEXT("Emoji / Text"),
+    EMOJI_OR_TEXT("Text"),
     GALLERY_PHOTO("Photo")
 }
 
 @Serializable
 enum class PreviewWallpaper(val displayName: String) {
-    LIGHT_PASTEL("Light Pastel"),
-    DARK_AURORA("Dark Aurora"),
-    OCEAN_GRADIENT("Ocean Wave"),
-    OLED_BLACK("Pure OLED")
+    LIGHT_PASTEL("Morning"),
+    DARK_AURORA("Night"),
+    OCEAN_GRADIENT("Sea"),
+    OLED_BLACK("Black")
 }
 
 @Serializable
@@ -131,7 +131,7 @@ data class IconEditorRecipe(
     val label: String = "Custom Icon",
     val sourceType: ForegroundSourceType = ForegroundSourceType.REAL_APP_ICON,
     val symbolId: String = "folder",
-    val emojiOrText: String = "★",
+    val emojiOrText: String = "Aa",
     val photoUriString: String? = null,
     val colorMode: AutoColorMode = AutoColorMode.CUSTOM_COLORS,
     val variant: StyleVariant = StyleVariant.TONAL_CONTAINER,
@@ -150,7 +150,77 @@ data class IconEditorRecipe(
     val opticalNormalize: Boolean = true,
     val autoContrastGuard: Boolean = true,
     val invertContrast: Boolean = false
-)
+) {
+    /** The colour/shape half of this recipe, in the form the renderer understands. */
+    fun toThemeConfig(): IconThemeConfig = IconThemeConfig(
+        colorMode = colorMode,
+        variant = variant,
+        shape = shape,
+        finish = finish,
+        extractionMode = extractionMode,
+        bgFillMode = bgFillMode,
+        customBgColor = bgColor,
+        customBgGradientEnd = bgGradientEnd,
+        gradientAngleDeg = gradientAngleDeg,
+        customFgColor = fgColor,
+        fgScale = fgScale,
+        enableGlow = enableGlow,
+        enableBorder = enableBorder,
+        stripLegacyBackground = stripLegacyBackground,
+        opticalNormalize = opticalNormalize,
+        autoContrastGuard = autoContrastGuard,
+        autoDayNightSync = false
+    )
+
+    companion object {
+        /**
+         * Builds an editable recipe that looks exactly like what the pack currently shows for an app,
+         * including its per-app override and the look Day/Night sync resolves to right now.
+         */
+        fun fromTheme(
+            config: IconThemeConfig,
+            isSystemDark: Boolean,
+            targetPackageName: String,
+            targetActivityName: String,
+            label: String,
+            override: PerAppOverride? = null,
+            symbolId: String? = null,
+            isCalendar: Boolean = false
+        ): IconEditorRecipe {
+            val effective = ColorHarmony.resolveEffectiveTheme(config, isSystemDark)
+            val symbol = override?.customSymbolId ?: symbolId
+            return IconEditorRecipe(
+                targetPackageName = targetPackageName,
+                targetActivityName = targetActivityName,
+                label = label,
+                sourceType = when {
+                    override?.customSymbolId != null -> ForegroundSourceType.BUILTIN_SYMBOL
+                    isCalendar || override?.useDynamicCalendar == true -> ForegroundSourceType.DYNAMIC_CALENDAR
+                    symbolId != null -> ForegroundSourceType.BUILTIN_SYMBOL
+                    else -> ForegroundSourceType.REAL_APP_ICON
+                },
+                symbolId = symbol ?: "folder",
+                colorMode = effective.colorMode,
+                variant = effective.variant,
+                shape = effective.shape,
+                finish = effective.finish,
+                extractionMode = override?.extractionMode ?: effective.extractionMode,
+                bgFillMode = effective.bgFillMode,
+                bgColor = effective.customBgColor,
+                bgGradientEnd = effective.customBgGradientEnd,
+                gradientAngleDeg = effective.gradientAngleDeg,
+                fgColor = effective.customFgColor,
+                fgScale = (effective.fgScale * (override?.scaleBoost ?: 1f)).coerceIn(0.45f, 0.98f),
+                enableGlow = effective.enableGlow,
+                enableBorder = effective.enableBorder,
+                stripLegacyBackground = effective.stripLegacyBackground,
+                opticalNormalize = effective.opticalNormalize,
+                autoContrastGuard = effective.autoContrastGuard,
+                invertContrast = override?.invertContrast == true
+            )
+        }
+    }
+}
 
 /**
  * Dynamic Material You palette snapshot passed from Android runtime into the pure renderer.
@@ -184,7 +254,15 @@ data class ThemeRecipeBundle(
     val exportedAtEpochMs: Long = 0L,
     val activeTheme: IconThemeConfig,
     val perAppOverrides: List<PerAppOverride> = emptyList(),
-    val savedRecipes: List<IconEditorRecipe> = emptyList()
+    val savedRecipes: List<IconEditorRecipe> = emptyList(),
+    val savedPresets: List<SavedPresetRecipe> = emptyList()
+)
+
+/** A named look from the library, as stored inside a backup file. */
+@Serializable
+data class SavedPresetRecipe(
+    val name: String,
+    val config: IconThemeConfig
 )
 
 object CuratedPalettes {
@@ -198,8 +276,8 @@ object CuratedPalettes {
     val presets: List<CuratedPreset> = listOf(
         CuratedPreset(
             id = "one_ui_tonal",
-            name = "One UI Tonal",
-            description = "Auto app brand colors in soft squircles",
+            name = "Soft brand",
+            description = "App colors on soft squircles",
             previewSwatches = listOf(0xFFE3F2FD.toInt(), 0xFF1976D2.toInt(), 0xFFE8F5E9.toInt(), 0xFF2E7D32.toInt()),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.AUTO_APP_DOMINANT,
@@ -210,8 +288,8 @@ object CuratedPalettes {
         ),
         CuratedPreset(
             id = "google_4color",
-            name = "Google 4-Color",
-            description = "Signature Google Blue/Red/Yellow/Green sweep",
+            name = "Four color",
+            description = "Four-color sweep on raised circles",
             previewSwatches = listOf(GOOGLE_BLUE, GOOGLE_RED, GOOGLE_YELLOW, GOOGLE_GREEN),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.GOOGLE_COLORS,
@@ -222,8 +300,8 @@ object CuratedPalettes {
         ),
         CuratedPreset(
             id = "pixel_material_you",
-            name = "Pixel Material You",
-            description = "Wallpaper-synced adaptive tonal icons",
+            name = "Wallpaper match",
+            description = "Follows your wallpaper",
             previewSwatches = listOf(0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt(), 0xFFC2E7FF.toInt(), 0xFF004A77.toInt()),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.MATERIAL_YOU,
@@ -234,8 +312,8 @@ object CuratedPalettes {
         ),
         CuratedPreset(
             id = "oled_neon",
-            name = "OLED Neon Glow",
-            description = "True black tiles with glowing brand glyphs",
+            name = "Neon night",
+            description = "Black tiles, glowing symbols",
             previewSwatches = listOf(0xFF090B10.toInt(), 0xFF38BDF8.toInt(), 0xFFF43F5E.toInt(), 0xFF4ADE80.toInt()),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.DARK_OLED,
@@ -249,8 +327,8 @@ object CuratedPalettes {
         ),
         CuratedPreset(
             id = "frosted_glass",
-            name = "Frosted Glass",
-            description = "Translucent glass tiles with specular edge",
+            name = "Stained glass",
+            description = "Bold app colors under glass",
             previewSwatches = listOf(0xFFE0E7FF.toInt(), 0xFF6366F1.toInt(), 0xFFFCE7F3.toInt(), 0xFFEC4899.toInt()),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.AUTO_APP_DOMINANT,
@@ -262,8 +340,8 @@ object CuratedPalettes {
         ),
         CuratedPreset(
             id = "nothing_mono",
-            name = "Nothing Mono",
-            description = "High-contrast monochrome outline rings",
+            name = "Mono ring",
+            description = "Black and white, ringed",
             previewSwatches = listOf(0xFF111111.toInt(), 0xFFFFFFFF.toInt(), 0xFFD71921.toInt(), 0xFF2B2B2B.toInt()),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.CUSTOM_COLORS,
@@ -278,8 +356,8 @@ object CuratedPalettes {
         ),
         CuratedPreset(
             id = "pastel_macaron",
-            name = "Pastel Macaron",
-            description = "Soft lavender-to-peach gradient custom pack",
+            name = "Macaron",
+            description = "Lavender to peach",
             previewSwatches = listOf(0xFFF3E8FF.toInt(), 0xFFFFE4E6.toInt(), 0xFF7E22CE.toInt(), 0xFFBE185D.toInt()),
             config = IconThemeConfig(
                 colorMode = AutoColorMode.CUSTOM_COLORS,
@@ -291,8 +369,79 @@ object CuratedPalettes {
                 customFgColor = 0xFF581C87.toInt(),
                 autoDayNightSync = false
             )
+        ),
+        CuratedPreset(
+            id = "enamel_sign",
+            name = "Enamel sign",
+            description = "Bottle green with a cream symbol",
+            previewSwatches = listOf(0xFF0A5C42.toInt(), 0xFFFFF4DC.toInt()),
+            config = IconThemeConfig(
+                colorMode = AutoColorMode.CUSTOM_COLORS,
+                shape = IconShape.ROUNDED_SQUARE,
+                finish = IconFinish.SOFT_3D_EMBOSSED,
+                extractionMode = ForegroundExtractionMode.MONOCHROME_GLYPH,
+                customBgColor = 0xFF0A5C42.toInt(),
+                customFgColor = 0xFFFFF4DC.toInt(),
+                autoDayNightSync = false
+            )
+        ),
+        CuratedPreset(
+            id = "blueprint",
+            name = "Blueprint",
+            description = "White line art on drafting blue",
+            previewSwatches = listOf(0xFF1E4FA3.toInt(), 0xFFEAF2FF.toInt()),
+            config = IconThemeConfig(
+                colorMode = AutoColorMode.CUSTOM_COLORS,
+                shape = IconShape.SQUIRCLE,
+                finish = IconFinish.FLAT,
+                extractionMode = ForegroundExtractionMode.EDGE_OUTLINE,
+                customBgColor = 0xFF1E4FA3.toInt(),
+                customFgColor = 0xFFEAF2FF.toInt(),
+                autoDayNightSync = false
+            )
+        ),
+        CuratedPreset(
+            id = "original_tiles",
+            name = "Original art",
+            description = "Real logos, one matching shape",
+            previewSwatches = listOf(0xFFE8F1EC.toInt(), 0xFF0E1F18.toInt()),
+            config = IconThemeConfig(
+                colorMode = AutoColorMode.AUTO_APP_DOMINANT,
+                shape = IconShape.CIRCLE,
+                extractionMode = ForegroundExtractionMode.ORIGINAL_FOREGROUND,
+                autoDayNightSync = false
+            )
         )
     )
+
+    /** A random look that is still usable: related hues, readable symbol, shape and finish that go together. */
+    fun shuffled(random: kotlin.random.Random = kotlin.random.Random.Default): IconThemeConfig {
+        val hue = random.nextFloat() * 360f
+        val deep = random.nextBoolean()
+        val sat = 0.45f + random.nextFloat() * 0.4f
+        val start = ColorHarmony.fromHsl(hue, sat, if (deep) 0.26f else 0.88f)
+        val end = ColorHarmony.fromHsl(hue + listOf(24f, 40f, -30f).random(random), sat, if (deep) 0.38f else 0.80f)
+        val symbol = ColorHarmony.fromHsl(
+            hue + listOf(0f, 180f, 150f).random(random), 0.75f, if (deep) 0.88f else 0.26f
+        )
+        return IconThemeConfig(
+            colorMode = AutoColorMode.CUSTOM_COLORS,
+            shape = IconShape.entries.random(random),
+            finish = IconFinish.entries.random(random),
+            extractionMode = listOf(
+                ForegroundExtractionMode.AUTO_SMART,
+                ForegroundExtractionMode.MONOCHROME_GLYPH,
+                ForegroundExtractionMode.EDGE_OUTLINE
+            ).random(random),
+            bgFillMode = listOf(
+                BackgroundFillMode.SOLID, BackgroundFillMode.LINEAR_GRADIENT, BackgroundFillMode.RADIAL_GRADIENT
+            ).random(random),
+            customBgColor = start,
+            customBgGradientEnd = end,
+            customFgColor = symbol,
+            autoDayNightSync = false
+        )
+    }
 
     val quickSwatches: List<Int> = listOf(
         GOOGLE_BLUE, GOOGLE_RED, GOOGLE_YELLOW, GOOGLE_GREEN,
